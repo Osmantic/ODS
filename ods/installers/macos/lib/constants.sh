@@ -72,7 +72,9 @@ HOST_AGENT_BRIDGE_LOG="$HOME/Library/Logs/ODS/ods-host-agent-bridge.log"
 # lib/native-runtime-download.sh; a new tag also needs a --help fixture in
 # tests/fixtures/llama-server-help/ (tests/test_macos_runtime_llama_args.py).
 LLAMA_CPP_RELEASE_TAG="b9014"
-LLAMA_CPP_MACOS_ASSET="llama-${LLAMA_CPP_RELEASE_TAG}-bin-macos-arm64.tar.gz"
+# Intel Macs get the x64 CPU build (see macos_llama_asset_sha256).
+case "$(uname -m 2>/dev/null)" in x86_64) LLAMA_CPP_MACOS_ARCH="x64" ;; *) LLAMA_CPP_MACOS_ARCH="arm64" ;; esac
+LLAMA_CPP_MACOS_ASSET="llama-${LLAMA_CPP_RELEASE_TAG}-bin-macos-${LLAMA_CPP_MACOS_ARCH}.tar.gz"
 LLAMA_CPP_MACOS_URL="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_CPP_RELEASE_TAG}/${LLAMA_CPP_MACOS_ASSET}"
 
 # OpenCode (host-level AI coding IDE, not a Docker service)

@@ -7,6 +7,7 @@ import argparse
 import base64
 import hashlib
 import http.client
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -20,8 +21,22 @@ import urllib.request
 import uuid
 
 
+ARCH_SPEC = importlib.util.spec_from_file_location('native_bootstrap_arch',
+    Path(__file__).with_name('pixel-native-arch.py'))
+arch = importlib.util.module_from_spec(ARCH_SPEC)
+ARCH_SPEC.loader.exec_module(arch)
+
+
 class BootstrapError(ValueError):
     pass
+
+
+def host_target(code):
+    """This Mac's native architecture targets; anything else fails as code."""
+    try:
+        return arch.host_target()
+    except ValueError as error:
+        raise BootstrapError(code) from error
 
 
 PLUGINS = (
@@ -214,6 +229,7 @@ def verify_plugin_report(output, expected):
 def stage(*, source, ref, destination, node, npm):
     if sys.platform != 'darwin' or os.geteuid() == 0:
         raise BootstrapError('native-macos-owner-required')
+    node_arch = host_target('unsupported-native-node-runtime').node_arch
     release = selected_release(source, ref)
     destination = Path(destination)
     if not destination.is_absolute() or os.path.lexists(destination):
@@ -230,7 +246,7 @@ def stage(*, source, ref, destination, node, npm):
     identity = json.loads(command([str(node), '-p',
         'JSON.stringify({platform:process.platform,arch:process.arch,major:Number(process.versions.node.split(".")[0])})'],
         cwd='/', env=env))
-    if (identity.get('platform') != 'darwin' or identity.get('arch') != 'arm64'
+    if (identity.get('platform') != 'darwin' or identity.get('arch') != node_arch
             or type(identity.get('major')) is not int
             or identity['major'] < int(release['node'][2:])):
         raise BootstrapError('unsupported-native-node-runtime')
@@ -316,7 +332,7 @@ SANDBOX_PROOF_PROGRAM = (
 
 
 def sandbox_proof_expected(uid, node_version, arch='arm64'):
-    """The proof's output for an image owned by uid; native macOS is arm64."""
+    """The proof's output for an image owned by uid; arch is Node's process.arch."""
     return {'uid': uid, 'readback': 'ods-sandbox-proof', 'tools': True,
             'node': ['v' + node_version, arch], 'packageManagers': []}
 
@@ -334,6 +350,7 @@ def sandbox_proof_run_args(*, name, workspace, image_id):
 def prepare_sandbox(*, source, ref, docker):
     if sys.platform != 'darwin' or os.geteuid() == 0:
         raise BootstrapError('native-macos-owner-required')
+    target = host_target('invalid-native-sandbox-image')
     release = selected_release(source, ref)
     version, uid = release['pixel'], os.getuid()
     if not re.fullmatch(r'\d{1,6}\.\d{1,6}\.\d{1,6}', version) or uid <= 0:
@@ -352,7 +369,7 @@ def prepare_sandbox(*, source, ref, docker):
                                  '--filter', 'reference=' + tag], cwd=source) or 'null')
     if images is None:
         try:
-            command([docker, 'build', '--platform', 'linux/arm64',
+            command([docker, 'build', '--platform', target.docker_platform,
                      '--build-arg', 'PIXEL_SANDBOX_UID=' + str(uid),
                      '--label', 'org.osmantic.pixel.sandbox-version=' + version,
                      '--label', 'org.osmantic.pixel.source-ref=' + ref,
@@ -369,7 +386,7 @@ def prepare_sandbox(*, source, ref, docker):
         value = result[0]
         labels = value.get('Config', {}).get('Labels') or {}
         if (not re.fullmatch(r'sha256:[a-f0-9]{64}', value.get('Id', ''))
-                or value.get('Os') != 'linux' or value.get('Architecture') != 'arm64'
+                or value.get('Os') != 'linux' or value.get('Architecture') != target.image_arch
                 or value.get('Config', {}).get('User') != 'sandbox'
                 or labels.get('org.osmantic.pixel.sandbox-version') != version
                 or labels.get('org.osmantic.pixel.sandbox-uid') != str(uid)
@@ -378,7 +395,7 @@ def prepare_sandbox(*, source, ref, docker):
         return value['Id']
     image_id = inspect()
     name = 'ods-pixel-sandbox-proof-' + uuid.uuid4().hex
-    expected = sandbox_proof_expected(uid, node_version)
+    expected = sandbox_proof_expected(uid, node_version, target.node_arch)
     # Colima does not share macOS's per-user TMPDIR (/var/folders) with its VM.
     # The selected source is staged beside the installed ODS data, a filesystem
     # already shared with Docker, and the proof must not dirty the Git checkout.

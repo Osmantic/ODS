@@ -3,6 +3,7 @@ import hashlib
 import http.client
 import importlib.util
 import json
+import platform
 import shutil
 import subprocess
 import urllib.request
@@ -16,6 +17,15 @@ SPEC = importlib.util.spec_from_file_location('native_bootstrap',
     Path(__file__).resolve().parents[1] / 'installers/macos/lib/pixel-native-bootstrap.py')
 bootstrap = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bootstrap)
+# platform.machine() -> (Node process.arch, docker --platform, image Architecture)
+HOST_TARGETS = {'arm64': ('arm64', 'linux/arm64', 'arm64'), 'x86_64': ('x64', 'linux/amd64', 'amd64')}
+
+
+@pytest.fixture(autouse=True)
+def native_host(monkeypatch):
+    """Default every test to a native Apple Silicon process; tests override machine."""
+    monkeypatch.setattr(platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(bootstrap.arch, 'translated', lambda: False)
 
 
 @pytest.mark.parametrize('tampered', [False, True])
@@ -313,8 +323,15 @@ def test_download_preserves_existing_destination_even_when_transport_is_down(
     assert calls == []
 
 
-@pytest.mark.parametrize('fault', [None, 'root', 'arch', 'npm', 'version', 'probe', 'plugin-version', 'plugin-id', 'plugin-runtime'])
-def test_staging_is_nonroot_and_publishes_only_verified_runtime(tmp_path, release, monkeypatch, fault):
+@pytest.mark.parametrize('machine', sorted(HOST_TARGETS))
+@pytest.mark.parametrize('fault', [None, 'root', 'arch', 'host-arch', 'rosetta', 'npm', 'version', 'probe',
+                                   'plugin-version', 'plugin-id', 'plugin-runtime'])
+def test_staging_is_nonroot_and_publishes_only_verified_runtime(tmp_path, release, monkeypatch, fault, machine):
+    machine = {'host-arch': 'i386', 'rosetta': 'x86_64'}.get(fault, machine)
+    monkeypatch.setattr(platform, 'machine', lambda: machine)
+    monkeypatch.setattr(bootstrap.arch, 'translated', lambda: fault == 'rosetta')
+    node_arch = HOST_TARGETS.get(machine, ('unknown',))[0]
+    other_node_arch = 'arm64' if node_arch == 'x64' else 'x64'
     for directory, plugin_id in bootstrap.PIXEL_PLUGINS:
         path = tmp_path / directory
         path.mkdir()
@@ -335,7 +352,8 @@ def test_staging_is_nonroot_and_publishes_only_verified_runtime(tmp_path, releas
         assert kwargs['env']['PATH'].startswith(str(node.parent))
         assert kwargs['env']['NODE_EXTRA_CA_CERTS'] == str(ca_bundle)
         if args[1] == '-p':
-            return json.dumps({'platform': 'darwin', 'arch': 'x64' if fault == 'arch' else 'arm64', 'major': 22})
+            return json.dumps({'platform': 'darwin', 'arch': other_node_arch if fault == 'arch' else node_arch,
+                               'major': 22})
         if 'plugins' in args:
             config = json.loads(Path(kwargs['env']['OPENCLAW_CONFIG_PATH']).read_text())
             return json.dumps([{'plugin': {'id': plugin_id, 'rootDir': path, 'imported': True,
@@ -368,8 +386,10 @@ def test_staging_is_nonroot_and_publishes_only_verified_runtime(tmp_path, releas
     def run():
         return bootstrap.stage(source=tmp_path, ref='a' * 40, destination=destination, node=node, npm=npm)
     if fault:
-        with pytest.raises(bootstrap.BootstrapError): run()
+        with pytest.raises(bootstrap.BootstrapError) as caught: run()
         assert not destination.exists()
+        if fault in ('arch', 'host-arch', 'rosetta'):
+            assert str(caught.value) == 'unsupported-native-node-runtime'
     else:
         assert run() == destination / 'node_modules/openclaw'
         receipt = json.loads((destination / 'ods-bootstrap.json').read_text())
@@ -377,7 +397,9 @@ def test_staging_is_nonroot_and_publishes_only_verified_runtime(tmp_path, releas
         assert [p['id'] for p in receipt['plugins']] == ['discord', 'searxng', 'llama-cpp']
         assert [p['id'] for p in receipt['pixelPlugins']] == [item[1] for item in bootstrap.PIXEL_PLUGINS]
     assert not list(tmp_path.glob('.pixel-bootstrap-*'))
-    if fault == 'root': assert not calls
+    if fault in ('root', 'host-arch', 'rosetta'): assert not calls
+    if fault is None:
+        assert receipt['nodeIdentity']['arch'] == node_arch
 
 
 @pytest.mark.parametrize('fault', [None, 'missing', 'failed', 'wrong-path', 'duplicate',
@@ -417,17 +439,22 @@ def test_plugin_probe_checks_loaded_identity_and_isolated_state(tmp_path, monkey
         run()
 
 
-NODE_PROOF_FAULTS = {
-    'node-missing': None,
-    'node-version': ['v22.23.1', 'arm64'],
-    'node-arch': ['v24.21.0', 'x64'],
-}
+NODE_PROOF_FAULTS = ('node-missing', 'node-version', 'node-arch')
 
 
-@pytest.mark.parametrize('fault', [None, 'root', 'arch', 'user', 'label', 'uid', 'tools', 'run', 'changed',
-                                   'build', 'no-node-pin', 'npm-present', *NODE_PROOF_FAULTS])
+@pytest.mark.parametrize('machine', sorted(HOST_TARGETS))
+@pytest.mark.parametrize('fault', [None, 'root', 'arch', 'host-arch', 'rosetta', 'user', 'label', 'uid', 'tools',
+                                   'run', 'changed', 'build', 'no-node-pin', 'npm-present', *NODE_PROOF_FAULTS])
 @pytest.mark.parametrize('existing', [False, True])
-def test_sandbox_build_and_proof_are_owner_bound(tmp_path, release, monkeypatch, fault, existing):
+def test_sandbox_build_and_proof_are_owner_bound(tmp_path, release, monkeypatch, fault, existing, machine):
+    machine = {'host-arch': 'i386', 'rosetta': 'x86_64'}.get(fault, machine)
+    monkeypatch.setattr(platform, 'machine', lambda: machine)
+    monkeypatch.setattr(bootstrap.arch, 'translated', lambda: fault == 'rosetta')
+    node_arch, docker_platform, image_arch = HOST_TARGETS.get(machine, ('unknown',) * 3)
+    other_node_arch = 'arm64' if node_arch == 'x64' else 'x64'
+    other_image_arch = 'arm64' if image_arch == 'amd64' else 'amd64'
+    node_proof = {'node-missing': None, 'node-version': ['v22.23.1', node_arch],
+                  'node-arch': ['v24.21.0', other_node_arch]}
     monkeypatch.setattr(bootstrap.sys, 'platform', 'darwin')
     monkeypatch.setattr(bootstrap.os, 'geteuid', lambda: 0 if fault == 'root' else 501)
     monkeypatch.setattr(bootstrap.os, 'getuid', lambda: 501)
@@ -441,13 +468,14 @@ def test_sandbox_build_and_proof_are_owner_bound(tmp_path, release, monkeypatch,
         calls.append(args)
         if args[1:3] == ['image', 'ls']: return '{}' if existing else ''
         if args[1] == 'build':
-            assert 'PIXEL_SANDBOX_UID=501' in args and 'linux/arm64' in args
+            assert 'PIXEL_SANDBOX_UID=501' in args
+            assert args[args.index('--platform') + 1] == docker_platform
             if fault == 'build': raise bootstrap.BootstrapError('native-bootstrap-command-failed')
             return ''
         if args[1:3] == ['image', 'inspect']:
             inspections.append(True)
             return json.dumps([{'Id': 'sha256:' + ('b' if fault == 'changed' and len(inspections) > 1 else 'a') * 64,
-                'Architecture': 'amd64' if fault == 'arch' else 'arm64', 'Os': 'linux',
+                'Architecture': other_image_arch if fault == 'arch' else image_arch, 'Os': 'linux',
                 'Config': {'User': 'root' if fault == 'user' else 'sandbox', 'Labels': {
                     'org.osmantic.pixel.sandbox-version': release['pixel'],
                     'org.osmantic.pixel.sandbox-uid': '501',
@@ -470,7 +498,7 @@ def test_sandbox_build_and_proof_are_owner_bound(tmp_path, release, monkeypatch,
         assert '["npm","npx","corepack"]' in program
         return json.dumps({'uid': 0 if fault == 'uid' else 501,
                            'readback': 'ods-sandbox-proof', 'tools': fault != 'tools',
-                           'node': NODE_PROOF_FAULTS.get(fault, ['v24.21.0', 'arm64']),
+                           'node': node_proof.get(fault, ['v24.21.0', node_arch]),
                            'packageManagers': ['npm', 'npx'] if fault == 'npm-present' else []})
     monkeypatch.setattr(bootstrap, 'command', command)
     cleanups = []
@@ -478,6 +506,8 @@ def test_sandbox_build_and_proof_are_owner_bound(tmp_path, release, monkeypatch,
     def run():
         return bootstrap.prepare_sandbox(source=tmp_path, ref='a' * 40, docker=docker)
     expected_error = {'build': 'native-sandbox-build-failed', 'no-node-pin': 'invalid-sandbox-node-runtime',
+        'arch': 'invalid-native-sandbox-image', 'host-arch': 'invalid-native-sandbox-image',
+        'rosetta': 'invalid-native-sandbox-image',
         'run': 'native-sandbox-execution-proof-failed', 'tools': 'native-sandbox-execution-proof-failed',
         'npm-present': 'native-sandbox-execution-proof-failed',
         **{name: 'native-sandbox-execution-proof-failed' for name in NODE_PROOF_FAULTS}}.get(fault)
@@ -489,9 +519,9 @@ def test_sandbox_build_and_proof_are_owner_bound(tmp_path, release, monkeypatch,
     else:
         receipt = run()
         assert receipt['ownerUid'] == 501 and receipt['imageId'] == 'sha256:' + 'a' * 64
-    if fault not in ('root', 'no-node-pin'):
+    if fault not in ('root', 'no-node-pin', 'host-arch', 'rosetta'):
         assert any(args[1] == 'build' for args in calls) is not existing
-    if fault == 'no-node-pin':
+    if fault in ('no-node-pin', 'host-arch', 'rosetta'):
         assert calls == [], 'refuse before building or running anything'
     ran = [args for args in calls if args[1] == 'run']
     assert bool(cleanups) == bool(ran)

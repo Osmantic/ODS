@@ -23,7 +23,8 @@ SANDBOX_GUIDANCE = {
         'Mac can reach both and that Docker has free disk space, then run the update again.',
     'native-sandbox-execution-proof-failed':
         'The new agent sandbox image failed its offline check: workspace write, the pinned Node.js for '
-        'linux/arm64, and no npm, npx or corepack. Check that Docker runs linux/arm64 images. Removing '
+        "this Mac's Linux platform (linux/arm64 on Apple Silicon, linux/amd64 on Intel), and no npm, "
+        'npx or corepack. Check that Docker runs images for that platform. Removing '
         'the ods-pixel-native-sandbox image for this Pixel version (docker image ls '
         'ods-pixel-native-sandbox) is safe because it holds no Pixel state. Then run the update again.',
     'invalid-sandbox-node-runtime':

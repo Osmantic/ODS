@@ -211,6 +211,40 @@ sha256sum() {
         result = self.run_install(extra)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_intel_asset_uses_private_verified_install(self):
+        invocation = ('macos_install_native_llama "$TEST_BINARY" "$RELEASE" '
+                      '"llama-${RELEASE}-bin-macos-x64.tar.gz" https://invalid.example/no-network')
+        result = self.run_install(release="b9014", invocation=invocation)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("llama-b9014-bin-macos-x64.tar.gz", self.events())
+        self.assertIn(b"verified-fixture", self.binary.read_bytes())
+
+    def test_intel_and_apple_silicon_pins_are_distinct(self):
+        script = r'''
+set -euo pipefail
+source "$LIBRARY"
+ai_err() { printf '%s\n' "$*" >&2; }
+printf 'arm64=%s\n' "$(macos_llama_asset_sha256 b9014)"
+printf 'arm64-explicit=%s\n' "$(macos_llama_asset_sha256 b9014 arm64)"
+printf 'x64=%s\n' "$(macos_llama_asset_sha256 b9014 x64)"
+if macos_llama_asset_sha256 b8210 x64; then echo unexpected-x64-b8210; fi
+'''
+        result = subprocess.run([BASH, "-c", script], env=dict(os.environ, LIBRARY=shell_path(LIBRARY)),
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values = dict(line.split("=", 1) for line in result.stdout.split())
+        self.assertEqual(values["arm64"], "565aecda0838daa433f363ae9a1c9ed6c94831de3fd093cb08179a5a3fd4f22d")
+        self.assertEqual(values["arm64-explicit"], values["arm64"])
+        self.assertEqual(values["x64"], "d5dbcb8719e076bae6f36cd70b0995a179eb83ad745ecc18b2e0de11bc33c0a9")
+        self.assertNotIn("unexpected-x64-b8210", result.stdout)
+        self.assertIn("No trusted checksum for llama.cpp release b8210 (x64)", result.stderr)
+
+    def test_unexpected_asset_architecture_rejected_before_downloading(self):
+        invocation = ('macos_install_native_llama "$TEST_BINARY" "$RELEASE" '
+                      '"llama-${RELEASE}-bin-macos-universal.tar.gz" https://invalid.example/no-network')
+        self.assert_rejected_before_use(self.run_install(release="b9014", invocation=invocation))
+        self.assertEqual(self.events(), "")
+
     def test_unknown_release_rejected_before_downloading(self):
         self.assert_rejected_before_use(self.run_install(release="unapproved", real_pin=True))
         self.assertEqual(self.events(), "")

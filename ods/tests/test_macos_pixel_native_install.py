@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import subprocess
 import shlex
 import sys
@@ -15,6 +16,15 @@ SPEC = importlib.util.spec_from_file_location('native_install',
     ROOT / 'installers/macos/lib/pixel-native-install.py')
 module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(module)
+
+
+@pytest.fixture(autouse=True)
+def native_host(monkeypatch):
+    """Default every test to a native Apple Silicon process; tests override machine."""
+    arch = module.native_arch()
+    monkeypatch.setattr(platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(arch, 'translated', lambda: False)
+    return arch
 
 
 @pytest.mark.parametrize('code', [0, 1])
@@ -120,10 +130,15 @@ def test_main_keeps_preflight_guidance(monkeypatch, capsys):
     assert '[native-apple-silicon-owner-required] Run as the signed-in owner' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('fault', [None, 'root', 'intel', 'linux', 'existing', 'partial', 'relative'])
-def test_preflight_never_mutates_existing_installations(tmp_path, monkeypatch, fault):
+@pytest.mark.parametrize('machine', ['arm64', 'x86_64'])
+@pytest.mark.parametrize('fault', [None, 'root', 'rosetta', 'unknown-arch', 'linux', 'existing', 'partial',
+                                   'relative'])
+def test_preflight_never_mutates_existing_installations(tmp_path, monkeypatch, native_host, fault, machine):
     monkeypatch.setattr(module.sys, 'platform', 'linux' if fault == 'linux' else 'darwin')
-    monkeypatch.setattr(module.platform, 'machine', lambda: 'x86_64' if fault == 'intel' else 'arm64')
+    # Rosetta translates only x86_64 processes; an unknown machine never maps.
+    machine = {'rosetta': 'x86_64', 'unknown-arch': 'i386'}.get(fault, machine)
+    monkeypatch.setattr(platform, 'machine', lambda: machine)
+    monkeypatch.setattr(native_host, 'translated', lambda: fault == 'rosetta')
     monkeypatch.setattr(module.os, 'geteuid', lambda: 0 if fault == 'root' else 501)
     checked = []
     def exists(path):
@@ -133,17 +148,87 @@ def test_preflight_never_mutates_existing_installations(tmp_path, monkeypatch, f
     monkeypatch.setattr(module.os.path, 'lexists', exists)
     args = dict(install_dir='relative' if fault == 'relative' else tmp_path / 'ods')
     if fault:
-        with pytest.raises(ValueError): module.preflight(**args)
+        with pytest.raises(ValueError) as caught: module.preflight(**args)
+        if fault in ('root', 'rosetta', 'unknown-arch', 'linux'):
+            assert str(caught.value) == 'native-apple-silicon-owner-required'
+            assert not checked
     else:
         assert module.preflight(**args) == tmp_path / 'ods'
         assert len(checked) == 2 + len(module.NATIVE_RESIDUE_PATHS)
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize('machine,expected', [
+    ('arm64', ('arm64', 'linux/arm64', 'arm64')),
+    ('x86_64', ('x64', 'linux/amd64', 'amd64')),
+])
+def test_host_target_maps_native_architecture(monkeypatch, machine, expected):
+    monkeypatch.setattr(platform, 'machine', lambda: machine)
+    assert tuple(module.host_target()) == expected
+
+
+@pytest.mark.parametrize('machine', ['i386', 'aarch64', 'arm64e', 'ppc', ''])
+def test_host_target_fails_closed_for_unknown_architecture(monkeypatch, native_host, machine):
+    monkeypatch.setattr(platform, 'machine', lambda: machine)
+    monkeypatch.setattr(native_host, 'translated', lambda: pytest.fail('unknown arch must not probe'))
+    with pytest.raises(ValueError, match='^native-apple-silicon-owner-required$'):
+        module.host_target()
+
+
+@pytest.mark.parametrize('outcome,expected', [
+    ((0, 0, None), False),          # native process on Apple Silicon
+    ((0, 1, None), True),           # Rosetta-translated process
+    ((-1, None, 'ENOENT'), False),  # Intel Mac: the sysctl does not exist
+    ((-1, None, 'EPERM'), None),    # any other failure cannot prove nativeness
+    ((0, 7, None), None),           # an unexpected value cannot either
+    ('no-symbol', None),            # libc without sysctlbyname (not macOS)
+    ('no-libc', None),              # no loadable C library
+])
+def test_rosetta_probe_fails_closed(monkeypatch, outcome, expected):
+    import ctypes
+    import errno
+    arch = module.helper('arch')  # a fresh copy, without the autouse stub
+    def fake_library(name, use_errno=False):
+        assert name is None and use_errno is True
+        if outcome == 'no-libc':
+            raise OSError('no libc')
+        if outcome == 'no-symbol':
+            return SimpleNamespace()
+        result, value, code = outcome
+        def sysctlbyname(key, value_ref, size_ref, new, new_size):
+            assert key == b'sysctl.proc_translated'
+            if value is not None:
+                value_ref._obj.value = value
+            return result
+        if code:
+            monkeypatch.setattr(ctypes, 'get_errno', lambda: getattr(errno, code))
+        return SimpleNamespace(sysctlbyname=sysctlbyname)
+    monkeypatch.setattr(ctypes, 'CDLL', fake_library)
+    if expected is None:
+        with pytest.raises(arch.UnsupportedHostArchitecture, match='^native-host-architecture-unverified$'):
+            arch.translated()
+    else:
+        assert arch.translated() is expected
+
+
+def test_host_target_refuses_rosetta_and_unverifiable_translation(monkeypatch, native_host):
+    monkeypatch.setattr(platform, 'machine', lambda: 'x86_64')
+    monkeypatch.setattr(native_host, 'translated', lambda: True)
+    with pytest.raises(ValueError, match='^native-apple-silicon-owner-required$'):
+        module.host_target()
+    def unverified():
+        raise native_host.UnsupportedHostArchitecture('native-host-architecture-unverified')
+    monkeypatch.setattr(native_host, 'translated', unverified)
+    with pytest.raises(ValueError, match='^native-apple-silicon-owner-required$'):
+        module.host_target()
+    # Native arm64 never consults the translation probe.
+    monkeypatch.setattr(platform, 'machine', lambda: 'arm64')
+    assert module.host_target().node_arch == 'arm64'
+
+
 @pytest.mark.parametrize('verified', [True, False])
 def test_preflight_retained_identity_requires_root_proof(tmp_path, monkeypatch, verified):
     monkeypatch.setattr(module.sys, 'platform', 'darwin')
-    monkeypatch.setattr(module.platform, 'machine', lambda: 'arm64')
     monkeypatch.setattr(module.os, 'geteuid', lambda: 501)
     monkeypatch.setattr(module.os.path, 'lexists',
         lambda path: str(path) == '/private/var/lib/ods-pixel-access')
@@ -164,7 +249,6 @@ def test_preflight_retained_identity_requires_root_proof(tmp_path, monkeypatch, 
 def test_preflight_refuses_any_other_native_global_state(
         tmp_path, monkeypatch, residue):
     monkeypatch.setattr(module.sys, 'platform', 'darwin')
-    monkeypatch.setattr(module.platform, 'machine', lambda: 'arm64')
     monkeypatch.setattr(module.os, 'geteuid', lambda: 501)
     monkeypatch.setattr(module.os.path, 'lexists',
         lambda path: str(path) in (str(residue), '/private/var/lib/ods-pixel-access'))
@@ -178,7 +262,6 @@ def test_preflight_refuses_any_other_native_global_state(
 def test_preflight_allows_only_root_verified_empty_retained_home(
         tmp_path, monkeypatch, receipt, verified):
     monkeypatch.setattr(module.sys, 'platform', 'darwin')
-    monkeypatch.setattr(module.platform, 'machine', lambda: 'arm64')
     monkeypatch.setattr(module.os, 'geteuid', lambda: 501)
     monkeypatch.setattr(module.os.path, 'lexists', lambda path:
         str(path) == str(module.RETAINED_OPS_HOME) or
@@ -390,8 +473,15 @@ def test_ordinary_docker_binary_does_not_provision_another_cli(tmp_path, monkeyp
     assert module.native_docker_binary(binary) == str(binary.resolve())
 
 
+HOST_TARGETS = {'arm64': ('arm64', 'linux/arm64', 'arm64'), 'x86_64': ('x64', 'linux/amd64', 'amd64')}
+
+
+@pytest.mark.parametrize('machine', sorted(HOST_TARGETS))
 @pytest.mark.parametrize('fault', [None, 'no-webui', 'ref', 'compose', 'context', 'remote', 'compose-command', 'project', 'services', 'node', 'pull', 'inspect', 'image', 'probe', 'prepare', 'activate'])
-def test_initial_installer_connects_resolved_stack_and_native_activation(tmp_path, monkeypatch, fault):
+def test_initial_installer_connects_resolved_stack_and_native_activation(tmp_path, monkeypatch, fault, machine):
+    monkeypatch.setattr(platform, 'machine', lambda: machine)
+    node_arch, docker_platform, image_arch = HOST_TARGETS[machine]
+    other_image_arch = 'arm64' if image_arch == 'amd64' else 'amd64'
     install_dir = tmp_path / 'ODS with spaces'
     (install_dir / 'data').mkdir(parents=True)
     files = [install_dir / relative for relative in ('docker-compose.base.yml', *module.FRAGMENTS)]
@@ -432,13 +522,15 @@ def test_initial_installer_connects_resolved_stack_and_native_activation(tmp_pat
                 'services': {} if fault == 'services' else dict.fromkeys(services, {})})
         if 'pull' in argv:
             events.append('pull')
+            assert argv[argv.index('--platform') + 1] == docker_platform
             if fault == 'pull': raise ValueError('native-installer-command-failed')
             return ''
         if 'inspect' in argv:
             events.append('image')
             if fault == 'inspect': return 'private-invalid-json'
-            return json.dumps([{'Id': 'sha256:' + 'a' * 64, 'Architecture': 'amd64' if fault == 'image' else 'arm64', 'Os': 'linux'}])
+            return json.dumps([{'Id': 'sha256:' + 'a' * 64, 'Architecture': other_image_arch if fault == 'image' else image_arch, 'Os': 'linux'}])
         assert 'run' in argv and '--read-only' in argv and '--network' in argv
+        assert ('process.arch!=="' + node_arch + '"||') in argv[-1]
         events.append('probe')
         if fault == 'probe': raise ValueError('probe-failed')
         return ''
@@ -623,8 +715,12 @@ printf '%s %s %s %s %s %s %s' "$ENABLE_RECOMMENDED" "$ENABLE_LITELLM" "$ENABLE_S
     assert result.stdout == 'false true false false false false false'
 
 
+@pytest.mark.parametrize('machine', sorted(HOST_TARGETS))
 @pytest.mark.parametrize('mode', ['direct', 'volta', 'brew', 'missing-brew', 'bad-brew'])
-def test_node_selection_uses_native_executable_and_qualified_npm(tmp_path, monkeypatch, mode):
+def test_node_selection_uses_native_executable_and_qualified_npm(tmp_path, monkeypatch, mode, machine):
+    monkeypatch.setattr(platform, 'machine', lambda: machine)
+    node_arch = HOST_TARGETS[machine][0]
+    other_node_arch = 'arm64' if node_arch == 'x64' else 'x64'
     node, npm, shim = [tmp_path / name for name in ('node', 'npm', 'volta-shim')]
     for path in (node, npm, shim): path.touch()
     npm_link = tmp_path / 'npm-link'
@@ -647,7 +743,7 @@ def test_node_selection_uses_native_executable_and_qualified_npm(tmp_path, monke
             return str(npm)
         if '-p' in argv:
             valid = mode in ('direct', 'volta') or (bool(installed) and mode != 'bad-brew')
-            return json.dumps({'platform': 'darwin', 'arch': 'arm64' if valid else 'x64',
+            return json.dumps({'platform': 'darwin', 'arch': node_arch if valid else other_node_arch,
                 'major': 24, 'execPath': str(node)})
         if argv[-1] == '--version':
             assert argv[0] == str(npm)
@@ -663,6 +759,14 @@ def test_node_selection_uses_native_executable_and_qualified_npm(tmp_path, monke
     else:
         assert module.node_tools() == (node, npm)
     assert bool(installed) == (mode in ('brew', 'bad-brew'))
+
+
+def test_node_selection_fails_closed_before_homebrew_on_unknown_architecture(monkeypatch):
+    monkeypatch.setattr(platform, 'machine', lambda: 'i386')
+    monkeypatch.setattr(module.shutil, 'which', lambda name: pytest.fail('must not look up ' + name))
+    monkeypatch.setattr(module, 'command', lambda *a, **k: pytest.fail('must not run commands'))
+    with pytest.raises(ValueError, match='^native-apple-silicon-owner-required$'):
+        module.node_tools()
 
 
 @pytest.mark.parametrize('state', ['absent', 'existing', 'broken-link'])

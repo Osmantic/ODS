@@ -137,9 +137,11 @@ def test_macos_preparation_proves_node_and_no_package_manager():
     assert '"-p","JSON.stringify([process.version,process.arch])"' in source
     assert '["npm","npx","corepack"]' in source
     assert "'node': ['v' + node_version, arch], 'packageManagers': []" in source
-    # Native macOS is linux/arm64; the image test passes the runner's architecture.
+    # Native macOS proves the host's own Node arch (arm64 on Apple Silicon, x64
+    # on Intel); the image test passes the runner's architecture.
     assert "def sandbox_proof_expected(uid, node_version, arch='arm64'):" in source
-    assert 'expected = sandbox_proof_expected(uid, node_version)' in source
+    assert 'expected = sandbox_proof_expected(uid, node_version, target.node_arch)' in source
+    assert "command([docker, 'build', '--platform', target.docker_platform," in source
 
 
 def test_prompt_claims_node_exactly_as_the_image_provides_it():

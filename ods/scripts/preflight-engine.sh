@@ -227,9 +227,10 @@ else:
         "Use Linux/WSL path for now or run platform-specific installer once implemented.",
     )
 
-# Host architecture check (macOS). The macOS installer requires Apple Silicon.
-# Callers that cannot know the real host architecture (e.g. the Linux CI
-# simulation of installers/macos.sh) pass an empty value and skip this check.
+# Host architecture check (macOS). Apple Silicon runs inference on Metal;
+# Intel Macs are supported with CPU inference. Callers that cannot know the
+# real host architecture (e.g. the Linux CI simulation of installers/macos.sh)
+# pass an empty value and skip this check.
 host_arch = (host_arch or "").strip().lower()
 if platform_id == "macos" and host_arch:
     if host_arch in {"arm64", "aarch64"}:
@@ -239,12 +240,19 @@ if platform_id == "macos" and host_arch:
             f"Apple Silicon host detected ({host_arch}).",
             "",
         )
+    elif host_arch in {"x86_64", "amd64"}:
+        add_check(
+            "host-arch",
+            "warn",
+            f"Intel Mac detected ({host_arch}); the local model runs on the CPU and replies are slow.",
+            "For fast replies, connect a remote model in the dashboard (Settings > Remote model). See docs/COMPATIBILITY-MATRIX.md.",
+        )
     else:
         add_check(
             "host-arch",
             "blocker",
-            f"Intel Mac ({host_arch}) is not supported by the macOS installer; Apple Silicon (arm64) is required.",
-            "Intel Macs have no Metal acceleration for local inference. See docs/COMPATIBILITY-MATRIX.md; use the Linux or Windows+WSL2 path on this hardware.",
+            f"Unsupported Mac architecture ({host_arch}); Apple Silicon (arm64) or Intel (x86_64) is required.",
+            "See docs/COMPATIBILITY-MATRIX.md.",
         )
 
 # Compose overlay existence check
