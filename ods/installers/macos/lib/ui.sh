@@ -110,7 +110,11 @@ show_ods_banner() {
     echo ""
     macos_static_line
     echo -e "  ${BMAG}O D S G A T E${NC}   ${GRN}Local AI // Sovereign Intelligence // $(date +%Y)${NC}"
-    echo -e "  ${DGRN}macOS // Apple Silicon + Metal // v${ODS_VERSION}${NC}"
+    if [[ "$(uname -m 2>/dev/null)" == "x86_64" ]]; then
+        echo -e "  ${DGRN}macOS // Intel + CPU // v${ODS_VERSION}${NC}"
+    else
+        echo -e "  ${DGRN}macOS // Apple Silicon + Metal // v${ODS_VERSION}${NC}"
+    fi
     macos_static_line
     echo ""
     echo -e "  ${GRN}Signal acquired.${NC}"

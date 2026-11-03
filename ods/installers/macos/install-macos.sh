@@ -1473,12 +1473,18 @@ get_system_ram_gb
 
 info_box "Chip:" "${APPLE_CHIP}"
 info_box "Variant:" "${APPLE_CHIP_VARIANT}"
-info_box "RAM:" "${SYSTEM_RAM_GB} GB (unified memory = effective VRAM)"
-info_box "P-Cores:" "${APPLE_PERF_CORES}"
-info_box "E-Cores:" "${APPLE_EFF_CORES}"
-info_box "GPU Cores:" "${APPLE_GPU_CORES}"
-info_box "Neural Engine:" "${APPLE_HAS_NEURAL_ENGINE}"
-info_box "Backend:" "apple (Metal)"
+if $APPLE_IS_INTEL_MAC; then
+    info_box "RAM:" "${SYSTEM_RAM_GB} GB (system memory)"
+    info_box "CPU Cores:" "${APPLE_PHYSICAL_CORES}"
+    info_box "Backend:" "CPU (llama.cpp, ${LLAMA_THREADS:-auto} threads)"
+else
+    info_box "RAM:" "${SYSTEM_RAM_GB} GB (unified memory = effective VRAM)"
+    info_box "P-Cores:" "${APPLE_PERF_CORES}"
+    info_box "E-Cores:" "${APPLE_EFF_CORES}"
+    info_box "GPU Cores:" "${APPLE_GPU_CORES}"
+    info_box "Neural Engine:" "${APPLE_HAS_NEURAL_ENGINE}"
+    info_box "Backend:" "apple (Metal)"
+fi
 
 # Auto-select tier (or use override)
 if $CLOUD_MODE; then
