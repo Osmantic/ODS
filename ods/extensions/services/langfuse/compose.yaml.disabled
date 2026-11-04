@@ -152,7 +152,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 3
-      start_period: 15s
+      start_period: 60s  # first-run initdb is slow on CPU-only / external-disk hosts
     deploy:
       resources:
         limits:
