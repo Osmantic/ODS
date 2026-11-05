@@ -88,7 +88,7 @@ def test_update_orders_existing_helpers_and_restores_docker_environment(tmp_path
         'pixel-macos-access-install': SimpleNamespace(_launchd=SimpleNamespace(GATEWAY_PLIST='/fixture/plist'),
             _source_gateway=lambda *args: ({}, env, None, None, Path('/runtime') / old / 'node', None),
             _native_transport_environment=lambda *args: {}),
-        'pixel-native-install': SimpleNamespace(DEFAULT_REF='d' * 40, node_tools=lambda: ('node', 'npm')),
+        'pixel-native-install': SimpleNamespace(DEFAULT_REF='d' * 40, node_tools=lambda install_dir: ('node', 'npm')),
         'pixel-native-config': SimpleNamespace(bootstrap=SimpleNamespace(acquire_source=acquire,
             stage=lambda **kwargs: step('stage')), private_json=lambda path: json.loads(path.read_text())),
         'pixel-native-prepare': SimpleNamespace(prepare_migration=prepare),

@@ -9,11 +9,13 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_REF = '3d2acd8f22a53d28b36b7e6ee017bb3143dc428b'
 INGRESS_IMAGE = 'node:24-bookworm-slim'
+PINNED_NODE_TOOLS = 'data/pixel-native-tools'
 FRAGMENTS = ('extensions/services/pixel-model-relay/compose.yaml.disabled',
     'extensions/services/pixel-edge/compose.yaml.disabled',
     'installers/macos/pixel-native.compose.yaml.disabled')
@@ -220,7 +222,25 @@ def preflight(install_dir, *, prompt_for_sudo=False):
     return install_dir
 
 
-def node_tools():
+def pinned_node_tools(install_dir):
+    """Return node and npm from the pinned archive, kept inside the installation.
+
+    Preparation records this Node's path, so it has to outlive this process.
+    """
+    tools = Path(install_dir) / PINNED_NODE_TOOLS
+    if not tools.is_dir():
+        tools.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix='.pixel-native-tools-', dir=tools.parent))
+        try:
+            helper('node').acquire_tools(staging)
+            os.rename(staging, tools)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+    return tools / 'node', tools / 'lib/node_modules/npm/bin/npm-cli.js'
+
+
+def node_tools(install_dir):
     node_arch = host_target().node_arch
     node, npm = shutil.which('node'), shutil.which('npm')
     def usable(node, npm):
@@ -246,12 +266,17 @@ def node_tools():
             return False
     selected = usable(node, npm)
     if not selected:
-        brew = shutil.which('brew')
-        if not brew:
-            raise ValueError('native-node-or-homebrew-required')
-        command([brew, 'install', 'node@24'], timeout=1800)
-        prefix = Path(command([brew, '--prefix', 'node@24']))
-        node, npm = prefix / 'bin/node', prefix / 'bin/npm'
+        if node_arch == 'x64':
+            # Homebrew has no node@24 bottle for Intel Macs: installing it compiles
+            # Node and its dependencies from source, past the 30-minute limit below.
+            node, npm = pinned_node_tools(install_dir)
+        else:
+            brew = shutil.which('brew')
+            if not brew:
+                raise ValueError('native-node-or-homebrew-required')
+            command([brew, 'install', 'node@24'], timeout=1800)
+            prefix = Path(command([brew, '--prefix', 'node@24']))
+            node, npm = prefix / 'bin/node', prefix / 'bin/npm'
         selected = usable(node, npm)
         if not selected:
             raise ValueError('native-node-qualification-failed')
@@ -324,7 +349,7 @@ def install(*, install_dir, ods_source, compose_files, ref=DEFAULT_REF, prompt_f
         if not {'dashboard-api', 'model-router'} <= set(stack.get('services', {})):
             raise ValueError('native-base-services-required')
     with installation_phase('native-node-tools'):
-        node, npm = node_tools()
+        node, npm = node_tools(install_dir)
     with installation_phase('ingress-image-download'):
         command([docker, 'pull', '--platform', target.docker_platform, INGRESS_IMAGE], env=env, timeout=600)
     with installation_phase('ingress-image-inspect'):

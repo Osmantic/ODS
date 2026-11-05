@@ -8,7 +8,8 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import shutil
 import subprocess
 import tarfile
 import urllib.request
@@ -35,6 +36,7 @@ PINS = {
 }
 MAX_ARCHIVE = 64 * 1024 * 1024
 MAX_NODE = 160 * 1024 * 1024
+MAX_NPM = 64 * 1024 * 1024
 
 
 class NodeAcquisitionError(ValueError):
@@ -122,3 +124,46 @@ def acquire(destination, *, minimum_major):
     if identity != {'platform': 'darwin', 'arch': node_arch, 'version': 'v' + VERSION}:
         raise NodeAcquisitionError('standalone-node-identity-mismatch')
     return node
+
+
+def acquire_tools(destination):
+    """Return verified (node, npm-cli.js) from the pinned archive, for npm preparation.
+
+    The tree keeps the layout npm expects, and the archive is dropped once used.
+    """
+    destination = Path(destination).resolve(strict=True)
+    node = acquire(destination, minimum_major=22)
+    stem = 'node-v' + VERSION + '-darwin-' + arch.host_target().node_arch
+    archive = destination / (stem + '.tar.xz')
+    prefix = stem + '/lib/node_modules/npm/'
+    root = destination / 'lib/node_modules/npm'
+    total = 0
+    try:
+        with tarfile.open(archive, 'r:xz') as package:
+            for member in package:
+                if not member.name.startswith(prefix):
+                    continue
+                relative = PurePosixPath(member.name[len(prefix):])
+                if relative.is_absolute() or '..' in relative.parts:
+                    raise NodeAcquisitionError('invalid-standalone-npm-member')
+                target = root.joinpath(*relative.parts)
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                total += member.size
+                if not member.isfile() or total > MAX_NPM:
+                    raise NodeAcquisitionError('invalid-standalone-npm-member')
+                target.parent.mkdir(parents=True, exist_ok=True)
+                stream = package.extractfile(member)
+                if stream is None:
+                    raise NodeAcquisitionError('invalid-standalone-npm-member')
+                with stream, target.open('xb') as output:
+                    shutil.copyfileobj(stream, output)
+                target.chmod(0o755 if member.mode & 0o111 else 0o644)
+    except (tarfile.TarError, OSError) as error:
+        raise NodeAcquisitionError('invalid-standalone-node-archive') from error
+    npm = root / 'bin/npm-cli.js'
+    if not npm.is_file() or not os.access(npm, os.X_OK):
+        raise NodeAcquisitionError('invalid-standalone-npm-member')
+    archive.unlink()
+    return node, npm

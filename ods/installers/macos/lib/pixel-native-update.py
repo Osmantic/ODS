@@ -175,7 +175,7 @@ def update(*, install_dir, ods_source, prepare_only=False, prompt_for_sudo=False
     os.environ['DOCKER_HOST'] = endpoint
     try:
         initial = helper('pixel-native-install')
-        node, npm = initial.node_tools()
+        node, npm = initial.node_tools(install_dir)
         root = install_dir / 'data/pixel-native'
         work = Path(tempfile.mkdtemp(prefix='update-', dir=root))
         print('Native update preparation: ' + str(work), flush=True)

@@ -498,7 +498,7 @@ def test_initial_installer_connects_resolved_stack_and_native_activation(tmp_pat
     monkeypatch.setenv('DOCKER_CERT_PATH', '/unused-certificates')
     monkeypatch.setattr(module, 'preflight', lambda path, **kw: Path(path))
     monkeypatch.setattr(module.shutil, 'which', lambda name: str(binary))
-    def node_tools():
+    def node_tools(install_dir):
         if fault == 'node':
             raise OSError('private-node-path')
         return '/node', '/npm'
@@ -715,8 +715,10 @@ printf '%s %s %s %s %s %s %s' "$ENABLE_RECOMMENDED" "$ENABLE_LITELLM" "$ENABLE_S
     assert result.stdout == 'false true false false false false false'
 
 
-@pytest.mark.parametrize('machine', sorted(HOST_TARGETS))
-@pytest.mark.parametrize('mode', ['direct', 'volta', 'brew', 'missing-brew', 'bad-brew'])
+@pytest.mark.parametrize('machine,mode', [
+    *((machine, mode) for machine in sorted(HOST_TARGETS) for mode in ('direct', 'volta')),
+    *(('arm64', mode) for mode in ('brew', 'missing-brew', 'bad-brew')),
+])
 def test_node_selection_uses_native_executable_and_qualified_npm(tmp_path, monkeypatch, mode, machine):
     monkeypatch.setattr(platform, 'machine', lambda: machine)
     node_arch = HOST_TARGETS[machine][0]
@@ -755,9 +757,9 @@ def test_node_selection_uses_native_executable_and_qualified_npm(tmp_path, monke
     (tmp_path / 'bin/npm').symlink_to(npm)
     monkeypatch.setattr(module, 'command', command)
     if mode in ('missing-brew', 'bad-brew'):
-        with pytest.raises(ValueError): module.node_tools()
+        with pytest.raises(ValueError): module.node_tools(tmp_path)
     else:
-        assert module.node_tools() == (node, npm)
+        assert module.node_tools(tmp_path) == (node, npm)
     assert bool(installed) == (mode in ('brew', 'bad-brew'))
 
 
@@ -766,7 +768,62 @@ def test_node_selection_fails_closed_before_homebrew_on_unknown_architecture(mon
     monkeypatch.setattr(module.shutil, 'which', lambda name: pytest.fail('must not look up ' + name))
     monkeypatch.setattr(module, 'command', lambda *a, **k: pytest.fail('must not run commands'))
     with pytest.raises(ValueError, match='^native-apple-silicon-owner-required$'):
-        module.node_tools()
+        module.node_tools(Path('/unused'))
+
+
+def _pinned_tools_host(tmp_path, monkeypatch, *, old_node=True):
+    """An Intel Mac whose PATH Node is too old (or absent) and whose brew must stay unused."""
+    monkeypatch.setattr(platform, 'machine', lambda: 'x86_64')
+    old = tmp_path / 'old-node'
+    old.touch()
+    monkeypatch.setattr(module.shutil, 'which', {
+        'node': str(old) if old_node else None, 'npm': str(old) if old_node else None,
+        'brew': '/brew'}.get)
+    def command(argv, **kwargs):
+        argv = list(map(str, argv))
+        assert argv[0] != '/brew', 'Intel Macs must not build Node with Homebrew'
+        if '-p' in argv:
+            major = 20 if argv[0] == str(old) else 24
+            return json.dumps({'platform': 'darwin', 'arch': 'x64', 'major': major, 'execPath': argv[0]})
+        assert kwargs['env']['PATH'].startswith(str(tmp_path / 'install/data/pixel-native-tools') + ':')
+        return '11.0.0'
+    monkeypatch.setattr(module, 'command', command)
+    (tmp_path / 'install').mkdir()
+    return tmp_path / 'install'
+
+
+def _fake_acquire_tools(calls):
+    def acquire_tools(staging):
+        calls.append(staging)
+        npm = staging / 'lib/node_modules/npm/bin/npm-cli.js'
+        npm.parent.mkdir(parents=True)
+        npm.touch()
+        (staging / 'node').touch()
+    return acquire_tools
+
+
+@pytest.mark.parametrize('old_node', [True, False])
+def test_intel_node_selection_uses_the_pinned_archive_instead_of_homebrew(tmp_path, monkeypatch, old_node):
+    install = _pinned_tools_host(tmp_path, monkeypatch, old_node=old_node)
+    calls = []
+    monkeypatch.setattr(module, 'helper', lambda name: SimpleNamespace(acquire_tools=_fake_acquire_tools(calls)))
+    tools = install / 'data/pixel-native-tools'
+    assert module.node_tools(install) == (tools / 'node', tools / 'lib/node_modules/npm/bin/npm-cli.js')
+    # A second run, such as a retried install, reuses the tree instead of downloading again.
+    assert module.node_tools(install) == (tools / 'node', tools / 'lib/node_modules/npm/bin/npm-cli.js')
+    assert len(calls) == 1
+    assert [path.name for path in (install / 'data').iterdir()] == ['pixel-native-tools']
+
+
+def test_intel_node_selection_leaves_nothing_behind_when_the_archive_fails(tmp_path, monkeypatch):
+    install = _pinned_tools_host(tmp_path, monkeypatch)
+    def acquire_tools(staging):
+        (staging / 'partial').touch()
+        raise ValueError('standalone-node-archive-digest-mismatch')
+    monkeypatch.setattr(module, 'helper', lambda name: SimpleNamespace(acquire_tools=acquire_tools))
+    with pytest.raises(ValueError, match='^standalone-node-archive-digest-mismatch$'):
+        module.node_tools(install)
+    assert not list((install / 'data').iterdir())
 
 
 @pytest.mark.parametrize('state', ['absent', 'existing', 'broken-link'])

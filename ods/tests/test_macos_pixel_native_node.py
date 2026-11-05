@@ -104,6 +104,53 @@ def test_unsupported_or_translated_host_fails_closed_before_download(tmp_path, m
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize('fault', [None, 'traversal', 'symlink', 'oversize', 'missing-cli'])
+def test_standalone_tools_extract_only_npm_beside_the_verified_node(tmp_path, monkeypatch, fault):
+    monkeypatch.setattr(platform, 'machine', lambda: 'x86_64')
+    stem = 'node-v' + native.VERSION + '-darwin-x64'
+    binary = b'fixture standalone node executable'
+    package = io.BytesIO()
+    with tarfile.open(fileobj=package, mode='w:xz') as archive:
+        def add(name, body, mode=0o644):
+            member = tarfile.TarInfo(stem + '/' + name)
+            member.mode, member.size = mode, len(body)
+            archive.addfile(member, io.BytesIO(body))
+        add('bin/node', binary, 0o755)
+        add('include/node/node.h', b'not needed')
+        add('lib/node_modules/npm/package.json', b'{}')
+        if fault != 'missing-cli':
+            add('lib/node_modules/npm/bin/npm-cli.js', b'#!/usr/bin/env node\n', 0o755)
+        if fault == 'traversal':
+            add('lib/node_modules/npm/../../../escaped', b'x')
+        if fault == 'symlink':
+            link = tarfile.TarInfo(stem + '/lib/node_modules/npm/link')
+            link.type, link.linkname = tarfile.SYMTYPE, '/etc/passwd'
+            archive.addfile(link)
+    body = package.getvalue()
+    monkeypatch.setattr(native, 'PINS', {'x64': {'archive': hashlib.sha256(body).hexdigest(),
+                                                 'node': hashlib.sha256(binary).hexdigest()}})
+    if fault == 'oversize': monkeypatch.setattr(native, 'MAX_NPM', 4)
+    monkeypatch.setattr(native.urllib.request, 'build_opener',
+                        lambda *args: SimpleNamespace(open=lambda url, **kwargs: io.BytesIO(body)))
+    def run(args, **kwargs):
+        if args[0] == '/usr/bin/otool':
+            return SimpleNamespace(returncode=0, stdout='node:\n\t/usr/lib/libSystem.B.dylib (x)\n', stderr='')
+        return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps(
+            {'platform': 'darwin', 'arch': 'x64', 'version': 'v' + native.VERSION}))
+    monkeypatch.setattr(native.subprocess, 'run', run)
+    if fault:
+        with pytest.raises(native.NodeAcquisitionError): native.acquire_tools(tmp_path)
+        assert not (tmp_path.parent / 'escaped').exists()
+        return
+    node, npm = native.acquire_tools(tmp_path)
+    assert node == tmp_path / 'node'
+    assert npm == tmp_path / 'lib/node_modules/npm/bin/npm-cli.js'
+    assert npm.stat().st_mode & 0o777 == 0o755
+    assert (tmp_path / 'lib/node_modules/npm/package.json').stat().st_mode & 0o777 == 0o644
+    assert not (tmp_path / 'include').exists()
+    assert not (tmp_path / (stem + '.tar.xz')).exists()
+
+
 def test_standalone_node_rejects_newer_runtime_requirement(tmp_path):
     with pytest.raises(native.NodeAcquisitionError, match='below-release-minimum'):
         native.acquire(tmp_path, minimum_major=26)
