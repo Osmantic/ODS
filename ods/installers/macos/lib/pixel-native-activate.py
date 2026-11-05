@@ -234,7 +234,7 @@ def activate(*, preparation, install_dir, ods_source, compose_files, configure_s
     try:
         checkpoint()
         prerequisites = run('up', '-d', '--build', '--wait', '--wait-timeout', '120',
-            'dashboard-api', 'pixel-model-relay', timeout=300)
+            'dashboard-api', 'pixel-model-relay', timeout=900)
         if prerequisites.returncode:
             raise ValueError('native-compose-prerequisites-failed')
         def config_checkpoint(value):
