@@ -2780,7 +2780,7 @@ cmd_config() {
             _cmd_config_load_secret_schema
 
             local _line _key
-            while IFS= read -r _line; do
+            while IFS= read -r _line || [[ -n "$_line" ]]; do
                 [[ -z "$_line" || "$_line" =~ ^[[:space:]]*# ]] && continue
                 _key="${_line%%=*}"
                 if _cmd_config_is_secret "$_key"; then
@@ -4137,12 +4137,12 @@ META
 
                 # Parse both env files
                 declare -A env1 env2
-                while IFS='=' read -r key value; do
+                while IFS='=' read -r key value || [[ -n "$key" ]]; do
                     [[ "$key" =~ ^[[:space:]]*# ]] && continue
                     [[ -z "$key" ]] && continue
                     env1["$key"]="$value"
                 done < "$dir1/env"
-                while IFS='=' read -r key value; do
+                while IFS='=' read -r key value || [[ -n "$key" ]]; do
                     [[ "$key" =~ ^[[:space:]]*# ]] && continue
                     [[ -z "$key" ]] && continue
                     env2["$key"]="$value"
@@ -5010,10 +5010,22 @@ _remote_provider_write_payload() {
         }' > "$payload_file" || error "Could not build remote-provider lifecycle request"
 }
 
+# The route's vision verdict (status.vision, from the host agent's two-square
+# probe of the route), in words: a jq definition the print functions share.
+_remote_provider_image_input_jq() {
+    printf '%s' 'def image_input:
+    (if .imageInput == "supported" then "seen the test image"
+     elif .imageInput == "unsupported" then "text only" else "not measured" end)
+    + (if (.verifiedAt // "") != "" then " (checked \(.verifiedAt))" else "" end);'
+}
+
 _remote_provider_print_status() {
     local response_file="$1"
-    jq -r '
+    jq -r "$(_remote_provider_image_input_jq)"'
         "Remote provider: \(.status // "unknown")",
+        (if .dashboardMode.matches == false then
+            "Dashboard refresh required: open Settings > Remote model and choose Refresh dashboard."
+         else empty end),
         (if .status == "ready" then
             "Ready means set up and proven" +
             (if (.routeState.status.lastProbe.verifiedAt // "") != "" then " at \(.routeState.status.lastProbe.verifiedAt)" else "" end) +
@@ -5028,6 +5040,9 @@ _remote_provider_print_status() {
          end),
         (if .routeState.enabled == true and .routeState.provider then
             "Provider: \(.routeState.provider.model // "unknown") via \(.routeState.provider.transport // "unknown") at \(.routeState.provider.baseUrl // "unknown")"
+         else empty end),
+        (if .routeState.enabled == true then
+            "Image input: " + (.routeState.status.vision | image_input)
          else empty end),
         "Egress: \(.egress.status // "unknown")" +
             (if (.egress.reason // "") != "" then " (\(.egress.reason))" else "" end),
@@ -5044,6 +5059,9 @@ _remote_provider_print_apply_result() {
         "Remote provider \(.action // "operation"): " +
             (if .applied == true then "applied" else "completed" end),
         "Mutated state: \(.mutated // false)",
+        (if .dashboardMode.matches == false then
+            "Dashboard refresh required: open Settings > Remote model and choose Refresh dashboard."
+         else empty end),
         (if .probe then
             "Probe: HTTP \(.probe.httpStatus // .probe.status // "unknown") at \(.probe.endpoint // "/v1/models")" +
             (if (.probe.modelCount // null) != null then " (\(.probe.modelCount) models)" else "" end)
@@ -5056,8 +5074,11 @@ _remote_provider_print_apply_result() {
 
 _remote_provider_print_probe_result() {
     local response_file="$1"
-    jq -r '
+    jq -r "$(_remote_provider_image_input_jq)"'
         "Remote provider probe: " + (if .ok == true then "ok" else "failed" end),
+        (if .dashboardMode.matches == false then
+            "Dashboard refresh required: open Settings > Remote model and choose Refresh dashboard."
+         else empty end),
         "Transport: \(.transport // "unknown")",
         (if .probe then
             "Probe: HTTP \(.probe.httpStatus // "unknown") at \(.probe.endpoint // "/v1/models")" +
@@ -5076,6 +5097,14 @@ _remote_provider_print_probe_result() {
                 "not recorded" +
                 (if (.routeProof.reason // "") != "" then " (\(.routeProof.reason))" else "" end)
              end)
+         else empty end),
+        (if .routeProof.recorded == true then
+            "Image input: " + (.routeProof.status.vision | image_input)
+         else empty end),
+        (if .routeProof.imageCheck.applied == false then
+            "Image check: Portal is busy, so the result of this check (" +
+            ({imageInput: .routeProof.imageCheck.imageInput} | image_input) +
+            ") applies at the next check once Portal is idle"
          else empty end)
     ' "$response_file"
 }

@@ -56,14 +56,14 @@ RENAME_EXCL = 0x4
 EXAMPLES = {
     'elf-of-doom': {
         'README.md': '8e46f14d7566c21328c7f9131b5028ffe826be7c2e6e3ca404074b95d1d178f6',
-        'chars.js': '0b868b29929ba9fbc97d9cca54612c3ffdcf2bfcc1dd77c1c62d824ad95b57ff',
+        'chars.js': 'af03eef4d9ab9a6906cbb4357e68cff4b7efee515ffb1b1b31494b34289f6a63',
         'dungeon.js': '80dfc2e0517cb89bce4f445d75e6a85a4a9c2317893a6762d87666b5b136004c',
-        'engine.js': '756954695c9d0834a4d80b5544a8b8b1b5c422d3fcf415e4dacf1309f9693c47',
-        'index.html': '4a325311a23cdadbb17f390fecd493afbd379837630e675a593427d168bf012a',
-        'legacy.js': '41957b2172491e3c11bdc805124ad3f7df7b9eedf5547e627596dc82f244d719',
-        'style.css': '2364f00be5b34cde47d4ba83a73daabc8118f8c2163ffcb2206e4092557f9a6d',
-        'ui.js': '65968dac940a75cbe05bc97031368b113042df0fa3b46cbfb36006c4234f977c',
-        'world.js': 'ab9ea98a8f8817a8215fb8951e131f4034016e17e47e7109fc991593100b1fbd',
+        'engine.js': 'cc56359be34c3204aa0e744f655d7ccbc7fc23188b03090244647bf18803aa86',
+        'index.html': 'c4491e65f40d66c29907d842048bcdccdf451774ed49cd09b84544e57080360b',
+        'legacy.js': '81e8f16fa20cd0961200fb0a78750ea7cd1365fbfda42ca2edbfac07410050eb',
+        'style.css': 'f2d39c8053267b0ed1ce98307e13c5331180871c95b0153bd701be9fa3b3474f',
+        'ui.js': 'ac765dac5795f678799d1f3be1fe84d9005b289479b2a256684bc9fb6049f775',
+        'world.js': 'fd725d752bd13d2fbb4b9bc0d2de2512506209b702c67a4e5eaf65b629426a2a',
     },
 }
 PINNED_NAMES = frozenset(name for files in EXAMPLES.values() for name in files)

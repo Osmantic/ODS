@@ -71,7 +71,8 @@ const PREVIEW_SITE_URL = /\b(?:https?|wss?):\/\/[^\s<>"'`)\]]*\bsite-[0-9a-f]{24
 export function progressFinalizationAnswer(text, options) {
   const answer = deliverableAnswer(text, options);
   // After a tool-limit stop, a short promise of more work is not an answer.
-  if (answer && promisesExecution(answer) && answer.length < 900 && !/https?:\/\//.test(answer)) return undefined;
+  if (answer && promisesExecution(answer) && answer.length < 900 && !/https?:\/\//.test(answer) &&
+      !hasPartialContent(answer)) return undefined;
   return answer;
 }
 
@@ -124,17 +125,21 @@ const alphanumerics = value => value.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
 export function partialFinalizationAnswer(text, options) {
   const answer = progressFinalizationAnswer(text, options);
   if (!answer) return undefined;
+  return hasPartialContent(answer) ? answer : undefined;
+}
+
+function hasPartialContent(answer) {
   let chars = 0, units = 0;
   for (const line of answer.split('\n')) {
     for (const sentence of line.split(/(?<=[.!?])\s+(?=\S)/)) {
       const unit = sentence.replace(/^[\s>#*_`|~+\-–—•]*(?:\d{1,3}[.)]\s*)?[\s*_`]*/u, '');
       const count = alphanumerics(unit);
-      if (count < 3 || NARRATION.test(unit)) continue;
+      if (count < 3 || NARRATION.test(unit) || promisesExecution(unit)) continue;
       chars += count;
       units += 1;
     }
   }
-  return chars >= MIN_PARTIAL_CONTENT_CHARS && units >= MIN_PARTIAL_CONTENT_UNITS ? answer : undefined;
+  return chars >= MIN_PARTIAL_CONTENT_CHARS && units >= MIN_PARTIAL_CONTENT_UNITS;
 }
 
 // The fallback's page list: host receipts only, at most MAX_READ_PAGES_LISTED.
@@ -146,6 +151,29 @@ export function composeReadPages(pages) {
     .map(({url, title}) => typeof title === 'string' && title ? `- ${title} — <${url}>` : `- <${url}>`);
   if (listed.length > MAX_READ_PAGES_LISTED) lines.push(`- and ${listed.length - MAX_READ_PAGES_LISTED} more`);
   return `${PROGRESS_READ_PAGES_HEADING}\n\n${lines.join('\n')}`;
+}
+
+// Host-built from this response's successful write, edit and apply_patch
+// receipts (tool-loop-guard.mjs), so a stopped response says which files it
+// left changed without relying on the model's memory of them. On the laptop
+// (2026-10-30) a stop came in the middle of a chars.js change, and the stop
+// answer before it described files as "verified" from reads the model could no
+// longer see. Shell commands and deleted files are not listed, so nothing is
+// said when the list is empty. Paths are workspace-relative; a name with
+// characters that would break the line is counted, not printed.
+// Names are bounded so a long tool-limit answer with unread links still fits
+// the ingress text limit with the list (stop_changed_files.test.mjs).
+export const MAX_CHANGED_FILES_LISTED = 8;
+export const MAX_LISTED_PATH_CHARS = 120;
+const LISTABLE_PATH = /^[\w@+,.() /-]+$/;
+export function changedFilesNote(files) {
+  const changed = (Array.isArray(files) ? files : []).filter(file => typeof file === 'string' && file);
+  if (!changed.length) return '';
+  const listed = changed.filter(file => file.length <= MAX_LISTED_PATH_CHARS && LISTABLE_PATH.test(file))
+    .slice(0, MAX_CHANGED_FILES_LISTED);
+  if (!listed.length) return `${changed.length} ${changed.length === 1 ? 'file was' : 'files were'} changed in this response.`;
+  const more = changed.length - listed.length;
+  return `Files changed in this response: ${listed.map(file => `\`${file}\``).join(', ')}${more ? `, and ${more} more` : ''}.`;
 }
 
 // The answer as composed ahead of the host facts: an open code fence closed.
@@ -163,12 +191,16 @@ export function unverifiedLinksNote(unverifiedLinks = []) {
 
 // Model answer first (the requested format stays intact), then host facts.
 // `synthesis` marks a stop synthesis (stop-synthesis.mjs): its note, and the
-// pages it was given, listed last.
+// pages it was given, listed last. `fileChecks` is the line of Portal's checks
+// of the changed files (changed-file-checks.mjs), after the list of them.
 export function composeProgressFinalization(answer, {preview, previewExpected = false,
   verificationStatus, researchLimit = false, unverifiedLinks = [], refusedToolCalls = false,
-  requestedTextMissing, synthesis} = {}) {
+  requestedTextMissing, synthesis, changedFiles = [], fileChecks} = {}) {
   const facts = [PROGRESS_FINALIZATION_NOTE];
   if (refusedToolCalls) facts.push(PROGRESS_FINALIZATION_REFUSED_CALLS_NOTE);
+  const changed = changedFilesNote(changedFiles);
+  if (changed) facts.push(changed);
+  if (typeof fileChecks === 'string' && fileChecks) facts.push(fileChecks);
   if (typeof synthesis?.note === 'string' && synthesis.note) facts.push(synthesis.note);
   if (researchLimit) facts.push("This response's web research allowance was used up, so no further sources could be read.");
   if (verificationStatus === 'failed') facts.push('The latest recognized test or verification command failed.');

@@ -557,7 +557,31 @@ _doctor_check_llm_backend() {
     fi
 }
 
-_doctor_check_llm_backend
+export ODS_DOCTOR_REMOTE_PROVIDER_REPORT="$DOCTOR_WORK_DIR/remote-provider.json"
+if [[ -f "$ROOT_DIR/scripts/doctor-remote-provider.py" ]]; then
+    python3 "$ROOT_DIR/scripts/doctor-remote-provider.py" "$ROOT_DIR" "$ODS_DOCTOR_REMOTE_PROVIDER_REPORT"
+else
+    printf '{"state":"absent","ready":false}\n' > "$ODS_DOCTOR_REMOTE_PROVIDER_REPORT"
+fi
+_remote_provider_state="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$ODS_DOCTOR_REMOTE_PROVIDER_REPORT")"
+if [[ "$_remote_provider_state" != absent ]]; then
+    LLM_PROVIDER="remote-provider"
+    LLM_URL="http://litellm:4000 (ODS network only)"
+    LLM_LOCAL_WARNING="false"
+    if [[ "$_remote_provider_state" == ready ]]; then
+        LLM_STATUS="ok"
+        LLM_MODEL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["model"])' "$ODS_DOCTOR_REMOTE_PROVIDER_REPORT")"
+        LLM_RECOVERY=""
+        log_ok "LLM backend: managed remote provider — active route and consumer proof verified"
+    else
+        LLM_STATUS="fail"
+        LLM_MODEL=""
+        LLM_RECOVERY="Check Settings > Remote model; reconnect only after reviewing its diagnostics."
+        log_fail "LLM backend: managed remote provider — readiness could not be proven"
+    fi
+else
+    _doctor_check_llm_backend
+fi
 
 export LLM_STATUS
 export LLM_PROVIDER
@@ -645,6 +669,50 @@ if [[ "$_doctor_gpu_backend" == "nvidia" ]] && command -v nvidia-smi >/dev/null 
     fi
 fi
 
+# An installed registry scaffold is not necessarily runnable on this host.
+# Only exclude an exact empty stub with explicitly unsupported hardware and
+# no potentially applicable overlay. Unknown configuration remains a fault.
+_doctor_unsupported_extension_stub() {
+    "${PYTHON_CMD:-python3}" - "$1" "$2" "$3" 2>/dev/null <<'PY_EXTENSION_STUB'
+import sys
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError:
+    sys.exit(1)
+
+try:
+    class UniqueLoader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            keys = [self.construct_object(key, deep=deep) for key, _ in node.value]
+            if len(keys) != len(set(keys)):
+                raise ValueError("duplicate mapping key")
+            return super().construct_mapping(node, deep=deep)
+
+    path, backend, declared = Path(sys.argv[1]), sys.argv[2], set(sys.argv[3].split())
+    known = {"apple", "cpu", "amd", "nvidia"}
+    if backend not in known or not declared or not declared <= known or backend in declared:
+        sys.exit(1)
+    if yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueLoader) != {"services": {}}:
+        sys.exit(1)
+    foreign_overlays = {
+        f"compose.{prefix}{other}.{suffix}"
+        for other in known - {backend}
+        for prefix in ("", "multigpu-", "standalone.")
+        for suffix in ("yaml", "yml")
+    }
+    for sibling in path.parent.iterdir():
+        if sibling.name == path.name:
+            continue
+        if sibling.name.startswith("compose") and sibling.suffix in {".yaml", ".yml"}:
+            if sibling.name not in foreign_overlays:
+                sys.exit(1)
+except (OSError, ValueError, TypeError, yaml.YAMLError):
+    sys.exit(1)
+PY_EXTENSION_STUB
+}
+
 # Collect extension diagnostics (wrapped in function to allow local variables)
 collect_extension_diagnostics() {
     # Use outer GPU_BACKEND or default to nvidia (don't make local to avoid set -u issues)
@@ -672,6 +740,10 @@ collect_extension_diagnostics() {
                 container_state="$inspect_output"
             else
                 container_state="not_found"
+                if _doctor_unsupported_extension_stub "$compose_file" "$backend" "${SERVICE_GPU_BACKENDS[$sid]:-}"; then
+                    EXT_DIAG_ITEMS+=("{\"id\":\"$sid\",\"container_state\":\"not_found\",\"health_status\":\"not_applicable\",\"applicability_reason\":\"unsupported_backend_stub\",\"issues\":[]}")
+                    continue
+                fi
             fi
 
             # Check health endpoint if container running
@@ -1202,8 +1274,10 @@ def _inference_issue(issue_id, severity, source, detail):
     }
 
 
-def _collect_inference_contract():
+def _collect_inference_contract(remote_provider=None):
     env_values = _env_file_values()
+    remote_provider = remote_provider or {}
+    remote_ready = remote_provider.get("ready") is True
 
     def env_get(name, default=""):
         return env_values.get(name) or _clean_env(name, default)
@@ -1278,7 +1352,11 @@ def _collect_inference_contract():
         )
 
     if ods_mode == "cloud":
-        if compose_flags_exists and not cloud_overlay:
+        if remote_provider.get("state") in {"unavailable", "unproven"}:
+            issues.append(_inference_issue(
+                "ODS-RUNTIME-REMOTE-PROVIDER-NOT-READY", "blocker", "Remote model status API",
+                "The managed remote-provider route or its active consumer could not be proven. Check Settings > Remote model."))
+        if compose_flags_exists and not cloud_overlay and not remote_ready:
             issues.append(
                 _inference_issue(
                     "ODS-RUNTIME-CLOUD-OVERLAY-MISSING",
@@ -1296,7 +1374,7 @@ def _collect_inference_contract():
                     f"ODS_MODE=cloud but LLM_API_URL points at local llama-server ({llm_api_url}).",
                 )
             )
-        if _looks_like_local_llama_route(hermes_base_url):
+        if _looks_like_local_llama_route(hermes_base_url) and remote_provider.get("hermesDisabled") is not True:
             issues.append(
                 _inference_issue(
                     "ODS-RUNTIME-CLOUD-HERMES-LOCAL-ROUTE",
@@ -1752,7 +1830,10 @@ def _collect_install_diagnoses(artifacts):
 
 
 install_artifacts = _collect_install_artifacts()
-inference_contract = _collect_inference_contract()
+remote_report_path = os.environ.get("ODS_DOCTOR_REMOTE_PROVIDER_REPORT")
+remote_provider = (json.loads(pathlib.Path(remote_report_path).read_text())
+                   if remote_report_path else {"state": "absent", "ready": False})
+inference_contract = _collect_inference_contract(remote_provider)
 diagnoses = _collect_install_diagnoses(install_artifacts) + inference_contract.get("diagnoses", [])
 inference_contract_public = dict(inference_contract)
 inference_contract_public.pop("diagnoses", None)
@@ -1766,6 +1847,7 @@ report = {
     "install_artifacts": install_artifacts,
     "diagnoses": diagnoses,
     "runtime": {
+        "remote_provider": remote_provider,
         "docker_cli": docker_cli == "true",
         "docker_daemon": docker_daemon == "true",
         "docker_access_denied": docker_access_denied == "true",
@@ -1831,6 +1913,7 @@ report = {
         "runtime_ready": (docker_daemon == "true" and compose_cli == "true"),
         "extensions_total": len(ext_diagnostics),
         "extensions_healthy": sum(1 for e in ext_diagnostics if e.get("health_status") == "healthy"),
+        "extensions_not_applicable": sum(1 for e in ext_diagnostics if e.get("health_status") == "not_applicable"),
         "extensions_issues": sum(1 for e in ext_diagnostics if len(e.get("issues", [])) > 0),
     },
 }
@@ -2002,9 +2085,12 @@ summary = data.get("summary", {})
 ext_total = summary.get("extensions_total", 0)
 ext_healthy = summary.get("extensions_healthy", 0)
 ext_issues = summary.get("extensions_issues", 0)
+ext_not_applicable = summary.get("extensions_not_applicable", 0)
 
 if ext_total > 0:
     print(f"  Extensions:    {ext_healthy}/{ext_total} healthy, {ext_issues} with issues")
+    if ext_not_applicable:
+        print(f"                 {ext_not_applicable} not applicable to this hardware (not counted as healthy)")
 
 dgx_check = data.get("runtime", {}).get("dgx_spark_cuda_arch_check", {})
 if dgx_check.get("status") == "warn":

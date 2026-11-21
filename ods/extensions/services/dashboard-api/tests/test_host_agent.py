@@ -478,6 +478,34 @@ def test_core_recreation_excludes_unrelated_secrets_but_keeps_overlays_and_depen
     assert '${UNRELATED_SECRET:?Required}' in (tmp_path / next(iter(fragments))).read_text()
 
 
+@pytest.mark.parametrize("inherited,saved", [("true", "false"), ("false", "true")])
+def test_web_search_apply_uses_saved_choice_over_inherited_installer_value(tmp_path, monkeypatch, inherited, saved):
+    key = "BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL"
+    monkeypatch.setattr(_mod, 'INSTALL_DIR', tmp_path)
+    monkeypatch.setattr(_mod, 'CORE_SERVICE_IDS', {'open-webui'})
+    monkeypatch.setattr(_mod, 'resolve_compose_flags', lambda: ['-f', 'base.yaml'])
+    monkeypatch.setattr(_mod, '_core_recreate_compose_flags', lambda flags, services: flags)
+    monkeypatch.setenv(key, inherited)
+    monkeypatch.setenv('PATH', 'fixture-path')
+    env_path = tmp_path / '.env'
+    env_path.write_text(f'{key}={saved}\nBIND_ADDRESS=127.0.0.1\n')
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, 0, '', '')
+
+    monkeypatch.setattr(_mod.subprocess, 'run', fake_run)
+    assert _mod.docker_compose_recreate(['open-webui']) == (True, '')
+    assert len(calls) == 1
+    cmd, kwargs = calls[0]
+    assert cmd[-1] == 'open-webui' and '--no-deps' in cmd
+    assert key not in kwargs['env']  # Compose now reads the saved .env value.
+    assert kwargs['env']['PATH'] == 'fixture-path'
+    assert os.environ[key] == inherited  # Never mutate the agent's global env.
+    assert _mod.load_env(env_path)[key] == saved
+
+
 def test_pixel_model_relay_recreation_selects_its_fragment_but_not_the_dashboard_allowlist(tmp_path, monkeypatch):
     monkeypatch.setattr(_mod, 'INSTALL_DIR', tmp_path)
     monkeypatch.setattr(_mod, 'EXTENSIONS_DIR', tmp_path / 'extensions')
@@ -4456,6 +4484,7 @@ class TestRemoteProviderLifecycle:
         })
         (tmp_path / ".env").write_text("ODS_MODE=cloud\nLLM_API_URL=http://litellm:4000\n", encoding="utf-8")
         monkeypatch.setattr(_mod, "_managed_pixel_runtime_contract", lambda: runtime)
+        monkeypatch.setattr(_mod, "_remote_provider_vision_probe", lambda _env, _runtime: "unknown")
         return root / "routing-state.json"
 
     def test_provider_outage_on_an_active_route_is_reported_without_reactivation(
@@ -4773,6 +4802,8 @@ class TestRemoteProviderLifecycle:
         assert body["applied"] is True
         assert body["staged"] is False
         assert body["probe"]["ok"] is True
+        assert body["route"]["enabled"] is True
+        assert body["route"]["provider"]["model"] == "qwen/remote:latest"
         assert state["enabled"] is True
         assert state["provider"]["model"] == "qwen/remote:latest"
         assert state["status"]["proven"] is True
@@ -4814,6 +4845,8 @@ class TestRemoteProviderLifecycle:
         assert body["applied"] is False
         assert body["staged"] is True
         assert body["proof"]["reason"] == "pending-ssh-tunnel-proof"
+        assert body["route"]["enabled"] is True
+        assert body["route"]["provider"]["model"] == "qwen/remote:latest"
         assert state["enabled"] is True
         assert state["provider"]["transport"] == "ssh"
         assert state["status"]["proven"] is False
@@ -5390,6 +5423,8 @@ class TestRemoteProviderLifecycle:
 
         monkeypatch.setattr(_mod, "_render_remote_provider_cloud_config", fake_render)
         monkeypatch.setattr(_mod, "_reconcile_managed_pixel_contract", fake_reconcile)
+        # No route state here: the routes keep no vision receipt (unknown).
+        monkeypatch.setattr(_mod, "_record_remote_provider_vision", lambda route, _env: route)
         private_writes = []
         real_private_write = _mod._write_remote_provider_activation_state
         real_public_write = _mod._write_remote_provider_activation_public
@@ -5607,6 +5642,7 @@ class TestRemoteProviderLifecycle:
         monkeypatch.setattr(_mod, "_managed_pixel_runtime_contract", lambda: current_pixel["value"])
         monkeypatch.setattr(_mod, "_managed_pixel_thinking_control", lambda: None)
         monkeypatch.setattr(_mod, "_reconcile_managed_pixel_contract", reconcile)
+        monkeypatch.setattr(_mod, "_record_remote_provider_vision", lambda route, _env: route)
         route = _mod._plan_remote_provider_lifecycle_operation(self._configure_payload())["route"]
 
         _mod._activate_remote_provider_route(route)
@@ -7271,6 +7307,13 @@ class TestModelActivationModeAndMacosBridge:
         monkeypatch.setattr(_mod.platform, "system", lambda: "Darwin")
         monkeypatch.setattr(_mod, "_find_usable_bash", lambda: "/bin/bash")
         monkeypatch.setattr(_mod.subprocess, "run", fake_run)
+        identity_calls = []
+
+        def native_identity(pid, executable):
+            identity_calls.append((pid, executable))
+            return (pid, 1, 2, 501, 20, 501, 20, 501, 20, str(executable))
+
+        monkeypatch.setattr(_mod, "_macos_native_llama_identity", native_identity)
         monkeypatch.setattr(
             _mod.subprocess,
             "Popen",
@@ -7280,12 +7323,14 @@ class TestModelActivationModeAndMacosBridge:
         )
 
         _mod._stop_macos_native_llama_server(pid_file)
-        _mod._launch_native_llama_server(
+        receipt = _mod._launch_native_llama_server(
             env_path,
             llama_bin,
             install_dir / "data" / "llama.log",
             pid_file,
         )
+        assert identity_calls == [(4321, llama_bin)]
+        assert receipt[0] == 4321
 
         assert calls[0][0] == [
             "/bin/bash",

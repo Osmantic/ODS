@@ -279,6 +279,7 @@ _REMOTE_PROVIDER_EGRESS_GID = 10778
 _REMOTE_PROVIDER_EGRESS_PROBE_SCHEMA = "ods.remote-provider-egress-probe.v1"
 _REMOTE_PROVIDER_PROOF_RECORD_SCHEMA = "ods.remote-provider-proof-record.v1"
 _REMOTE_PROVIDER_ACTIVATION_STATE_SCHEMA = "ods.remote-provider-activation-state.v1"
+_REMOTE_PROVIDER_VISION_RECEIPT_SCHEMA = "ods.remote-provider-vision-receipt.v1"
 _REMOTE_PROVIDER_SECRET_FIELD_TO_REF = {
     "apiKey": "REMOTE_LLM_API_KEY",
     "peerToken": "REMOTE_ODS_PEER_TOKEN",
@@ -4158,6 +4159,7 @@ def _remote_provider_route_state_from_plan(
     *,
     probe_receipt: dict | None = None,
     resume: dict | None = None,
+    vision: dict | None = None,
 ) -> dict:
     route = plan.get("route") if isinstance(plan.get("route"), dict) else {}
     enabled = route.get("enabled") is True
@@ -4186,7 +4188,18 @@ def _remote_provider_route_state_from_plan(
     # an exact recovery target.
     if isinstance(resume, dict):
         state["resume"] = resume
+    if enabled and isinstance(vision, dict):
+        state["status"]["vision"] = vision
     return state
+
+
+def _remote_provider_saved_vision(saved_state: object, route: dict) -> dict | None:
+    """The saved route's vision receipt, when it was measured on this same route."""
+    status = saved_state.get("status") if isinstance(saved_state, dict) else None
+    receipt = status.get("vision") if isinstance(status, dict) else None
+    if isinstance(receipt, dict) and receipt.get("routeFingerprint") == _remote_provider_route_fingerprint(route):
+        return receipt
+    return None
 
 
 def _remote_provider_safe_text(value, *, max_length: int) -> str:
@@ -4428,11 +4441,16 @@ def _record_remote_provider_egress_probe(payload: dict) -> dict:
     active_transport = str(provider.get("transport") or "direct")
     if payload_transport != active_transport:
         raise RuntimeError("remote-provider proof transport does not match active route")
+    vision = state["status"].get("vision") if isinstance(state.get("status"), dict) else None
     state["status"] = _remote_provider_route_status(
         enabled=True,
         probe_receipt=probe_receipt,
     )
+    if vision is not None:
+        # The route's image input stands until this proof measures it again.
+        state["status"]["vision"] = vision
     _atomic_write_text(state_path, json.dumps(state, indent=2, sort_keys=True) + "\n", 0o644)
+    image_check = None
     try:
         runtime = _remote_provider_runtime_contract(state)
         activation_state = _read_remote_provider_activation_state()
@@ -4447,6 +4465,10 @@ def _record_remote_provider_egress_probe(payload: dict) -> dict:
             if activation_current else None
         if activation is None:
             activation = _activate_remote_provider_route(state)
+        else:
+            # The consumers already serve this route: this proof's one vision
+            # probe runs here, and a changed verdict rebinds Pixel alone.
+            activation, image_check = _remeasure_remote_provider_vision(state, runtime, activation)
     except _PixelModelTransactionUncertain:
         # An admitted activation can outlive an ambiguous transport response.
         # Preserve its receipt/journal for read-only recovery, not stale bytes.
@@ -4454,12 +4476,16 @@ def _record_remote_provider_egress_probe(payload: dict) -> dict:
     except Exception:
         _restore_text_file(state_path, state_snapshot)
         raise
-    return {
+    record = {
         "schema": _REMOTE_PROVIDER_PROOF_RECORD_SCHEMA,
         "recorded": True,
-        "status": state["status"],
+        # What this proof left on disk, its vision receipt included.
+        "status": _read_remote_provider_route_state_document().get("status"),
         "activation": activation,
     }
+    if image_check is not None:
+        record["imageCheck"] = image_check
+    return record
 
 
 def _remote_provider_ssh_supervisor_error(reason: str, *, status: str = "invalid") -> dict:
@@ -4553,15 +4579,34 @@ def _remote_provider_runtime_contract(route: dict) -> dict[str, object]:
         raise RuntimeError("Remote provider output limit must fit its context window")
     if type(reasoning) is not bool:
         raise RuntimeError("Remote provider reasoning capability must be boolean")
+    fingerprint = _remote_provider_route_fingerprint(route)
     return {
         "model": model,
         "contextLength": context_length,
         "maxTokens": max_tokens,
         "reasoning": reasoning,
-        "routeFingerprint": _remote_provider_route_fingerprint(route),
-        # This remote-route schema does not carry a verified vision capability.
-        "imageInput": "unknown",
+        "routeFingerprint": fingerprint,
+        # Only a vision probe of this exact route declares image input.
+        "imageInput": _remote_provider_image_input(route, fingerprint),
     }
+
+
+def _remote_provider_image_input(route: dict, fingerprint: str) -> str:
+    """The route's vision receipt (_record_remote_provider_vision), else unknown.
+
+    A receipt counts only for the route fingerprint it was measured on, so
+    another endpoint, model or limit reads unknown until its own proof.
+    """
+    status = route.get("status") if isinstance(route.get("status"), dict) else {}
+    receipt = status.get("vision")
+    if (
+        isinstance(receipt, dict)
+        and receipt.get("schema") == _REMOTE_PROVIDER_VISION_RECEIPT_SCHEMA
+        and receipt.get("routeFingerprint") == fingerprint
+        and receipt.get("imageInput") in ("supported", "unsupported")
+    ):
+        return receipt["imageInput"]
+    return "unknown"
 
 
 def _remote_provider_route_fingerprint(route: dict) -> str:
@@ -4822,6 +4867,19 @@ class _PixelModelTransaction:
                     and value['transactionId']!=self.id):
                 self._save('completed','rollback')
                 raise error
+            # The controller takes its state lock before doing anything, so a
+            # transition-busy refusal never started this apply. When it still
+            # holds this transaction on the previous contract, the refusal is
+            # definite rather than uncertain: return the journal to its
+            # post-begin state, so the caller's own rollback (or an explicit
+            # recovery) can release it. Other refusals stay uncertain, since a
+            # coordinator may write the target before refusing.
+            if (operation=='model-apply' and isinstance(error,_PixelModelTransactionRejected)
+                    and getattr(error,'code','')=='transition-busy'
+                    and self._matches(value,'held',self.previous)):
+                self.target=None
+                self._save('held')
+                raise error
         if not self._matches(value, phase, contract, outcome):
             raise _PixelModelTransactionUncertain('Managed model transaction outcome is unconfirmed; recovery is required')
         return value
@@ -4892,16 +4950,20 @@ def _pixel_local_identity_matches(config: dict, identity: str, expected: str) ->
     return identity == str(_active_model_directory(config) / gguf)
 
 
+def _remote_provider_contract_matches_route(contract: dict) -> bool:
+    """Whether a Pixel contract names the saved remote route, image input aside."""
+    expected = _remote_provider_runtime_contract(_read_remote_provider_route_state_for_update())
+    observed = dict(contract)
+    # This proves route identity, not image understanding. The native model
+    # transaction separately verifies the transport policy.
+    expected.pop('imageInput', None)
+    observed.pop('imageInput', None)
+    return _valid_managed_pixel_runtime_contract(contract) and expected == observed
+
+
 def _prove_pixel_model_contract(config: dict, contract: dict) -> bool:
     if 'routeFingerprint' in contract:
-        route = _read_remote_provider_route_state_for_update()
-        expected = _remote_provider_runtime_contract(route)
-        observed = dict(contract)
-        # This endpoint proves route identity, not image understanding. The
-        # native model transaction separately verifies the transport policy.
-        expected.pop('imageInput', None)
-        observed.pop('imageInput', None)
-        if not _valid_managed_pixel_runtime_contract(contract) or expected != observed:
+        if not _remote_provider_contract_matches_route(contract):
             logger.warning("Portal model contract proof failed: the contract does not match the saved remote route")
             return False
         try:
@@ -5575,10 +5637,190 @@ def _restore_pixel_model_relay(state: dict[str, bool]) -> None:
         )
 
 
+# The vision probe of a remote route proof: one budget, a busy route's single
+# re-ask included, and at most this many answer tokens (or the route's own
+# lower output limit).
+_REMOTE_PROVIDER_VISION_PROBE_SECONDS = 30.0
+_REMOTE_PROVIDER_VISION_MAX_TOKENS = 1024
+
+
+def _remote_provider_vision_colors() -> tuple[str, str]:
+    """This proof's two test colours, left then right, drawn from the probe's palette."""
+    left, right = secrets.SystemRandom().sample(sorted(_model_profile_probes.REMOTE_VISION_COLORS), 2)
+    return left, right
+
+
+def _remote_provider_vision_probe(env: dict, runtime: dict[str, object]) -> str:
+    """supported, unsupported or unknown from one two-square probe of ods/current."""
+    if _model_profile_probes is None:
+        return "unknown"
+    result = _model_profile_probes.probe_remote_vision(
+        lambda path, payload, timeout: _litellm_exchange(env, path, payload, timeout),
+        _model_profile_probes.Budget(_REMOTE_PROVIDER_VISION_PROBE_SECONDS),
+        _remote_provider_vision_colors(),
+        max_tokens=min(int(runtime["maxTokens"]), _REMOTE_PROVIDER_VISION_MAX_TOKENS),
+        model=str(runtime["model"]),
+    )
+    logger.info("Remote route vision probe: %s %s (%d ms)",
+                result["status"], result["failureClass"] or "", result["ms"])
+    # "fail" is only an unambiguous miss; an error or unknown is no evidence.
+    return {"pass": "supported", "fail": "unsupported"}.get(result["status"], "unknown")
+
+
+def _remote_provider_vision_receipt(route: dict, env: dict) -> dict | None:
+    """A receipt of one vision probe of the route LiteLLM serves; None when inconclusive."""
+    runtime = _remote_provider_runtime_contract(route)
+    image_input = _remote_provider_vision_probe(env, runtime)
+    if image_input == "unknown":
+        return None
+    return {
+        "schema": _REMOTE_PROVIDER_VISION_RECEIPT_SCHEMA,
+        "routeFingerprint": runtime["routeFingerprint"],
+        "imageInput": image_input,
+        "verifiedAt": _iso_now(),
+    }
+
+
+def _with_remote_provider_vision(state: dict, receipt: dict) -> dict:
+    status = state.get("status") if isinstance(state.get("status"), dict) else {}
+    return {**state, "status": {**status, "vision": receipt}}
+
+
+def _write_remote_provider_route_state_document(state: dict) -> None:
+    _atomic_write_text(
+        _remote_provider_route_state_path(),
+        json.dumps(state, indent=2, sort_keys=True) + "\n",
+        0o644,
+    )
+
+
+def _record_remote_provider_vision(route: dict, env: dict) -> dict:
+    """Probe the route's image input once and keep the verdict with its route state.
+
+    Runs while LiteLLM serves this route as ods/current, so the probe crosses
+    LiteLLM and the egress as Portal's images do. A conclusive verdict
+    replaces the route's receipt; an inconclusive probe keeps it. Returns the
+    route state.
+    """
+    state = _read_remote_provider_route_state_for_update()
+    if _remote_provider_route_fingerprint(state) != _remote_provider_route_fingerprint(route):
+        raise RuntimeError("remote-provider route state does not describe the route being proven")
+    receipt = _remote_provider_vision_receipt(state, env)
+    if receipt is None:
+        return state
+    state = _with_remote_provider_vision(state, receipt)
+    _write_remote_provider_route_state_document(state)
+    return state
+
+
+# The model controller's refusals of model-begin that mean Portal is busy
+# right now (bin/pixel_model_coordinator.py): a run holds the runtime
+# (runtime-busy, also from its hold, and the native-transition-busy family),
+# a run started after the status read (model-inspection-changed), another
+# model operation holds the lock (transition-busy), or the access lane is in
+# use (active-run). Any other refusal is a real failure.
+_PORTAL_BUSY_CODES = frozenset({"runtime-busy", "model-inspection-changed", "transition-busy", "active-run"})
+_PORTAL_BUSY_CODE_PREFIXES = ("native-transition-busy",)
+
+
+def _rebind_remote_provider_pixel(runtime: dict[str, object]) -> dict[str, object] | None:
+    """Bind Pixel to a new image input of the route LiteLLM and the relay already serve.
+
+    Only Pixel's contract and the activation receipts change; no consumer is
+    restarted. Returns None, having changed nothing, when the controller
+    refuses to begin the model transaction because Portal is busy.
+    """
+    env_path = INSTALL_DIR / ".env"
+    activation_path = _remote_provider_activation_state_path()
+    activation_public_path = _remote_provider_activation_public_path()
+    activation_snapshot = _snapshot_text_file(activation_path)
+    activation_public_snapshot = _snapshot_text_file(activation_public_path)
+    record = _read_remote_provider_activation_state()
+    if not isinstance(record, dict) or record.get("phase") != "active":
+        raise RuntimeError("The remote-provider route is not active")
+    try:
+        transaction = _begin_pixel_model_transaction(load_env(env_path))
+    except _PixelModelTransactionRejected as exc:
+        if exc.code not in _PORTAL_BUSY_CODES and not exc.code.startswith(_PORTAL_BUSY_CODE_PREFIXES):
+            raise
+        logger.info("Remote route image input waits until Portal is idle: %s", exc)
+        return None
+    pixel_before = transaction.previous if transaction is not None else _managed_pixel_runtime_contract()
+    try:
+        pixel_status = transaction.apply(runtime) if transaction is not None \
+            else _reconcile_managed_pixel_contract(runtime)
+        _write_remote_provider_activation_state({**record, "remote": runtime, "updatedAt": _iso_now()})
+        activation_public = {
+            "active": True,
+            "gateway": "litellm-cloud",
+            "publicModel": "ods/current",
+            "model": runtime["model"],
+            "routeFingerprint": runtime["routeFingerprint"],
+            "contextLength": runtime["contextLength"],
+            "maxTokens": runtime["maxTokens"],
+            "reasoning": runtime["reasoning"],
+            "pixel": pixel_status,
+            "proven": True,
+        }
+        _write_remote_provider_activation_public(activation_public)
+        if transaction is not None:
+            transaction.finish('commit')
+        return activation_public
+    except Exception as exc:
+        if transaction is not None and transaction.completed:
+            raise _PixelModelTransactionUncertain('Pixel took the remote route image input, but its final recovery receipt could not be saved') from exc
+        # As a local switch's rollback does, an uncertain apply included:
+        # verify_held proves the controller still holds this transaction, on
+        # the previous contract or on the target it took, or raises Uncertain.
+        if transaction is not None:
+            transaction.verify_held()
+        _restore_text_file(activation_path, activation_snapshot)
+        _restore_text_file(activation_public_path, activation_public_snapshot)
+        if transaction is None:
+            _reconcile_managed_pixel_contract(pixel_before)
+        else:
+            # Nothing on the inference side changed, so the previous contract
+            # needs its route identity, not a live completion: a provider
+            # outage must not leave the model lane held.
+            if not _remote_provider_contract_matches_route(pixel_before):
+                raise _PixelModelTransactionUncertain('Previous remote route contract does not match the saved route; maintenance remains held') from exc
+            transaction.finish('rollback')
+        if isinstance(exc, _PixelModelTransactionUncertain):
+            raise RuntimeError('Pixel did not confirm the remote route image input; its previous contract was restored') from exc
+        raise
+
+
+def _remeasure_remote_provider_vision(
+    state: dict, runtime: dict[str, object], activation: dict[str, object],
+) -> tuple[dict[str, object], dict | None]:
+    """This proof's vision probe of the route in use: (activation, imageCheck).
+
+    An inconclusive probe keeps the route's receipt. A verdict that changes
+    the contract rebinds Pixel alone. While Portal is busy the receipt stays
+    as it was, the result says so, and the next check applies the verdict.
+    """
+    receipt = _remote_provider_vision_receipt(state, load_env(INSTALL_DIR / ".env"))
+    if receipt is None:
+        return activation, None
+    measured = _with_remote_provider_vision(state, receipt)
+    target = _remote_provider_runtime_contract(measured)
+    if target != runtime:
+        rebound = _rebind_remote_provider_pixel(target)
+        if rebound is None:
+            return activation, {"applied": False, "imageInput": receipt["imageInput"], "reason": "portal-busy"}
+        activation = rebound
+    _write_remote_provider_route_state_document(measured)
+    return activation, None
+
+
 def _activate_remote_provider_route(
     route: dict, *, transaction=None, defer_consumer_rollback: bool = False,
 ) -> dict[str, object]:
-    """Commit a proven egress route to LiteLLM and managed Pixel, or roll back."""
+    """Commit a proven egress route to LiteLLM and managed Pixel, or roll back.
+
+    Pixel's image input comes from one vision probe once LiteLLM serves the
+    route (_record_remote_provider_vision).
+    """
     if defer_consumer_rollback and transaction is None:
         raise RuntimeError("Deferred consumer rollback requires the lifecycle transaction")
     runtime = _remote_provider_runtime_contract(route)
@@ -5644,6 +5886,9 @@ def _activate_remote_provider_route(
             raise RuntimeError("LiteLLM route could not be recreated")
         _wait_for_container_health("ods-litellm")
         _verify_litellm_route(env, model="ods/current")
+        # Recorded with the route before Pixel is bound to what it decides.
+        runtime = _remote_provider_runtime_contract(_record_remote_provider_vision(route, env))
+        candidate_state["remote"] = runtime
         # Portal reaches the model through the relay, so it must follow
         # ODS_MODE to LiteLLM before Pixel is bound to the remote model.
         relay_attempted = True
@@ -5715,6 +5960,58 @@ def _activate_remote_provider_route(
         raise RuntimeError(detail) from exc
 
 
+def _prove_restored_macos_route(env: dict, expected_identity, previous_pixel) -> None:
+    """Prove and publish the local backend before LiteLLM uses its stable alias.
+
+    A reconstructed route is deliberately rejected by model-router. Its
+    background proof worker cannot publish during this owned transaction.
+    Keep publication here, after a real identity/context/completion proof.
+    """
+    if _switchboard_state is None:
+        raise RuntimeError("Restored local route state is unavailable")
+    _, errors = _switchboard_state.read_state(_switchboard_state_path())
+    if errors:
+        raise RuntimeError("Restored local route state is invalid")
+    identity = _switchboard_state.migrate_env_identity(env)
+    if not identity or not _macos_native_llama_identity_live(expected_identity):
+        raise RuntimeError("Restored native model identity is unavailable")
+    gguf_file, llm_model_name = _current_runtime_model_inputs(env, identity)
+    model_id, model = _catalog_model_for_current_env(env)
+    proof = _wait_for_model_readiness(
+        env, model_id=model_id or llm_model_name or gguf_file,
+        gguf_file=gguf_file, llm_model_name=llm_model_name,
+        attempts=3, initial_delay=0, interval=1,
+        return_proof=True, require_exact_context=True,
+        env_still_current=lambda: _initial_switchboard_route_env_matches(env),
+    )
+    if (not isinstance(proof, dict) or proof.get('contextVerified') is not True
+            or type(proof.get('contextLength')) is not int
+            or proof['contextLength'] != identity.get('contextLength')
+            or not _runtime_model_identity_matches(
+                proof.get('identity'), model_id=model_id,
+                gguf_file=gguf_file, llm_model_name=llm_model_name)):
+        raise RuntimeError("Restored native model did not pass identity, context and completion proof")
+    if previous_pixel is not None and (
+            not isinstance(previous_pixel, dict)
+            or not _pixel_local_identity_matches(env, proof['identity'], previous_pixel.get('model'))
+            or proof['contextLength'] != previous_pixel.get('contextLength')):
+        raise RuntimeError("Restored native model does not match the saved Portal contract")
+    if (not _initial_switchboard_route_env_matches(env)
+            or not _macos_native_llama_identity_live(expected_identity)):
+        raise RuntimeError("Restored native model changed during route proof")
+    capabilities = {
+        'chat': True, 'tools': bool(model.get('tools')), 'vision': bool(model.get('vision')),
+        'agentViable': _model_agent_viable(model, proof['contextLength']),
+    }
+    if _model_profiles_mode(env) == 'enabled':
+        capabilities = _profiled_capabilities(
+            capabilities, _stored_profile_traits(model_id or llm_model_name or gguf_file), model)
+    # This is the owning lifecycle's publication, not an observational worker.
+    # A later rollback to cloud retains this genuine local proof at a monotonic
+    # sequence, as it retains the configured local model. It is not liveness.
+    _publish_activation_route(env, model_id or llm_model_name or gguf_file, proof, capabilities)
+
+
 def _deactivate_remote_provider_route(*, transaction=None) -> dict[str, object]:
     """Restore the pre-remote gateway and Pixel route from private state."""
     activation = _read_remote_provider_activation_state()
@@ -5732,6 +6029,18 @@ def _deactivate_remote_provider_route(*, transaction=None) -> dict[str, object]:
     pixel_before = transaction.previous if transaction is not None else _managed_pixel_runtime_contract()
     container_state = _capture_container_state("ods-litellm")
     relay_state = _capture_container_state(_PIXEL_MODEL_RELAY_CONTAINER)
+    # Cloud-mode service maintenance can stop the native Mac producer. Inspect
+    # before changing files; an already loaded job (even while loading) belongs
+    # to the owner and must not be replaced or stopped by this transaction.
+    native_env = load_env(env_path)
+    restore_native = (platform.system() == "Darwin"
+                      and native_env.get("GPU_BACKEND", "").lower() == "apple"
+                      and previous["odsMode"] == "local"
+                      and not _vllm_engine(native_env))
+    if restore_native:
+        _macos_native_llama_present()  # Fail before mutation on inspection errors.
+    native_receipt = None
+    native_bridge_attempted = False
     owns_transaction = transaction is None
     if owns_transaction:
         transaction = _begin_pixel_model_transaction(load_env(env_path))
@@ -5750,6 +6059,29 @@ def _deactivate_remote_provider_route(*, transaction=None) -> dict[str, object]:
         if not isinstance(cloud_config, dict):
             raise RuntimeError("Remote-provider rollback is missing the prior cloud config")
         _restore_text_file(cloud_path, cloud_config)
+        if restore_native:
+            # Start the producer before probing consumers. The shared manager
+            # restores container access disabled by cloud-mode native stops.
+            _require_macos_bridge_manager(env_path)
+            native_bridge_attempted = True
+            _configure_macos_llm_bridge(env_path)
+            # The manager rechecks under its lifecycle lock. A live producer
+            # is preserved; a stopped owned job can be restored without guessing
+            # from the existence of its launchd registration or PID file.
+            native_receipt = _launch_native_llama_server(
+                env_path, INSTALL_DIR / "bin" / "llama-server",
+                INSTALL_DIR / "data" / "llama-server.log",
+                INSTALL_DIR / "data" / ".llama-server.pid",
+                preserve_existing=True,
+            )
+            _wait_for_macos_native_llama_health(
+                load_env(env_path), expected_identity=native_receipt["identity"],
+            )
+            restored_native_env = load_env(env_path)
+            if _normal_switchboard_mode(restored_native_env) == 'enabled':
+                _prove_restored_macos_route(
+                    restored_native_env, native_receipt['identity'], previous.get('pixel'),
+                )
         litellm_attempted = True
         litellm_recreated = _restart_existing_container(
             "ods-litellm", container_state, recreate=True,
@@ -5793,13 +6125,27 @@ def _deactivate_remote_provider_route(*, transaction=None) -> dict[str, object]:
         if transaction is not None:
             transaction.verify_held()
         rollback_errors: list[str] = []
+        if getattr(exc, "native_cleanup_uncertain", False):
+            rollback_errors.append("native runtime: startup cleanup remains unconfirmed")
+        if native_receipt is not None and native_receipt.get("created"):
+            try:
+                _rollback_macos_native_llama_start(native_receipt)
+            except Exception as rollback_exc:
+                rollback_errors.append(f"native runtime: {rollback_exc}")
+        env_restored = False
         try:
             _restore_bound_env_file(env_path, env_snapshot)
+            env_restored = True
             _restore_text_file(cloud_path, cloud_snapshot)
             _restore_text_file(activation_path, activation_snapshot)
             _restore_text_file(activation_public_path, activation_public_snapshot)
         except Exception as rollback_exc:
             rollback_errors.append(f"configuration: {rollback_exc}")
+        if native_bridge_attempted and env_restored:
+            try:
+                _configure_macos_llm_bridge(env_path)
+            except Exception as rollback_exc:
+                rollback_errors.append(f"native bridge: {rollback_exc}")
         if relay_attempted:
             _restore_pixel_model_relay(relay_state)
         if litellm_attempted:
@@ -5852,11 +6198,13 @@ def _write_remote_provider_route_state(
     *,
     probe_receipt: dict | None = None,
     resume: dict | None = None,
+    vision: dict | None = None,
 ) -> None:
     state = _remote_provider_route_state_from_plan(
         plan,
         probe_receipt=probe_receipt,
         resume=resume,
+        vision=vision,
     )
     _atomic_write_text(
         _remote_provider_route_state_path(),
@@ -6037,8 +6385,12 @@ def _apply_remote_provider_lifecycle_operation(payload: dict, plan: dict) -> dic
             profile_route = _remote_provider_profile_route(saved_state)
             plan = _remote_provider_plan_from_profile_route(profile_route)
             route = plan.get("route") if isinstance(plan.get("route"), dict) else {}
+            # The initial enable plan has no provider; report the resolved route.
+            result["route"] = json.loads(json.dumps(route))
             route_status = saved_state.get("status")
-            runtime = _remote_provider_runtime_contract(route)
+            # The saved state, not the bare profile route, carries the
+            # route's vision receipt, as the active contract does.
+            runtime = _remote_provider_runtime_contract(saved_state)
             active_runtime = _active_remote_provider_pixel_runtime(fresh=True)
             if (
                 isinstance(route_status, dict)
@@ -6053,6 +6405,8 @@ def _apply_remote_provider_lifecycle_operation(payload: dict, plan: dict) -> dic
             resume = saved_state.get("resume")
             plan = _read_remote_provider_profile(resume)
             route = plan.get("route") if isinstance(plan.get("route"), dict) else {}
+            # The initial enable plan has no provider; report the resolved route.
+            result["route"] = json.loads(json.dumps(route))
     ssh_configure = action == "configure" and route.get("transport") == "ssh"
     ssh_enable = action == "enable" and route.get("transport") == "ssh"
     if action in {"configure", "test"} and not ssh_configure:
@@ -6135,6 +6489,9 @@ def _apply_remote_provider_lifecycle_operation(payload: dict, plan: dict) -> dic
                 plan,
                 probe_receipt=probe_receipt,
                 resume=resume,
+                # A receipt for this same route stands until a conclusive
+                # probe of this proof replaces it.
+                vision=_remote_provider_saved_vision(saved_state, route),
             )
             mutation_started = True
             if ssh_enable:
@@ -7663,13 +8020,17 @@ def docker_compose_converge(service_ids: list[str]) -> tuple:
     return docker_compose_recreate(service_ids, force_recreate=False)
 
 
-def docker_compose_recreate(service_ids: list[str], *, force_recreate: bool = True) -> tuple:
+def docker_compose_recreate(service_ids: list[str], *, force_recreate: bool = True,
+                            _dashboard_mode_refresh: bool = False) -> tuple:
     """Force-recreate a set of allowed core services using the current compose stack.
 
     Pixel's model relay is no core service, but this agent recreates it on
     its own when a remote-provider route change rewrites ODS_MODE.
     """
-    if service_ids != [_PIXEL_MODEL_RELAY_CONTAINER.removeprefix("ods-")]:
+    # The public core-recreate endpoint still validates its narrower allowlist
+    # before calling here. Only the guarded mode reconciler may refresh its API.
+    dashboard_refresh = _dashboard_mode_refresh and service_ids == ['dashboard-api']
+    if not dashboard_refresh and service_ids != [_PIXEL_MODEL_RELAY_CONTAINER.removeprefix("ods-")]:
         ok, error = validate_core_recreate_ids(service_ids)
         if not ok:
             return False, error
@@ -7692,6 +8053,10 @@ def docker_compose_recreate(service_ids: list[str], *, force_recreate: bool = Tr
     # rewritten the route keys (remote-provider activation).
     for key in ("GGUF_FILE", "LLM_MODEL", "MAX_CONTEXT", "CTX_SIZE", "ODS_MODE", "LLM_API_URL", "EXTERNAL_LLM_URL"):
         compose_env.pop(key, None)
+    if "open-webui" in service_ids:
+        # Settings has saved this choice in .env. An installer override
+        # inherited by this long-running agent must not pin the old value.
+        compose_env.pop("BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL", None)
     if "open-webui" in service_ids and _network_auth_required(load_env(INSTALL_DIR / ".env")):
         compose_env["WEBUI_AUTH"] = "true"
     try:
@@ -10545,6 +10910,8 @@ class AgentHandler(BaseHTTPRequestHandler):
             self._handle_update_status()
         elif path == "/v1/remote-provider/ssh-supervisor":
             self._handle_remote_provider_ssh_supervisor_status()
+        elif path == "/v1/remote-provider/dashboard-mode":
+            self._handle_dashboard_mode()
         elif path == "/v1/pixel/ops-status":
             self._handle_pixel_ops_status(parse_qs(parsed.query, keep_blank_values=True))
         elif path == "/v1/pixel/providers":
@@ -11215,6 +11582,8 @@ class AgentHandler(BaseHTTPRequestHandler):
             self._handle_remote_provider_plan()
         elif self.path == "/v1/remote-provider/apply":
             self._handle_remote_provider_apply()
+        elif self.path == "/v1/remote-provider/dashboard-mode":
+            self._handle_dashboard_mode(reconcile=True)
         elif self.path == "/v1/remote-provider/proof":
             self._handle_remote_provider_proof()
         elif self.path == "/v1/pixel/providers/save":
@@ -11784,6 +12153,42 @@ class AgentHandler(BaseHTTPRequestHandler):
             json_response(self, 500, {"error": f"Could not persist setup completion: {exc}"})
             return
         json_response(self, 200, {"success": True})
+
+    def _handle_dashboard_mode(self, *, reconcile=False):
+        if not check_auth(self):
+            return
+        acquired = False
+        try:
+            if reconcile:
+                acquired, _ = _begin_model_lifecycle('dashboard_mode_reconcile')
+                if not acquired:
+                    json_response(self, 409, {'error': 'A model or dashboard change is already in progress'})
+                    return
+                result = _reconcile_dashboard_mode()
+            else:
+                result = _dashboard_mode_status()
+        except _PixelModelTransactionUncertain:
+            json_response(self, 409, {'code': 'model_recovery_required',
+                          'error': 'Recover the model switch in Models before refreshing the dashboard.'})
+            return
+        except _PixelModelTransactionRejected:
+            json_response(self, 409, {'code': 'dashboard_refresh_busy',
+                          'error': 'ODS is busy with a model change or chat. Try Refresh dashboard when it is idle.'})
+            return
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            # Container output and environment values must not enter the reply.
+            stage = exc.stage if isinstance(exc, _DashboardModeRefreshError) else 'inspection-or-admission'
+            logger.warning('Dashboard mode %s could not complete (stage=%s, type=%s)',
+                           'reconciliation' if reconcile else 'inspection', stage,
+                           exc.failure_type if isinstance(exc, _DashboardModeRefreshError) else type(exc).__name__)
+            json_response(self, 500 if reconcile else 503,
+                          {'code': 'dashboard_refresh_failed', 'stage': stage,
+                           'error': 'Dashboard refresh could not be proved. Check model recovery and retry when ODS is idle.'})
+            return
+        finally:
+            if acquired:
+                _end_model_lifecycle('dashboard_mode_reconcile')
+        json_response(self, 200, result)
 
     def _handle_remote_provider_plan(self):
         """Validate a remote-provider lifecycle request without side effects."""
@@ -15626,6 +16031,16 @@ class AgentHandler(BaseHTTPRequestHandler):
                     "LLAMA_ARG_SPEC_TYPE",
                     "LLAMA_ARG_SPEC_DRAFT_N_MAX",
                 }
+                # The opt-in native Mac microbatch was tested for this exact
+                # model/context/store. A new selection must qualify its own.
+                if gpu_backend == "apple" and (
+                    local_runtime_profile
+                    or env_pre.get("GGUF_FILE") != gguf_file
+                    or env_pre.get("ODS_ACTIVE_MODEL_STORE", "default") != updates["ODS_ACTIVE_MODEL_STORE"]
+                    or env_pre.get("CTX_SIZE") != str(context_length)
+                    or env_pre.get("GGUF_SHA256", "") != updates["GGUF_SHA256"]
+                ):
+                    remove_keys.add("LLAMA_ARG_UBATCH")
                 if gpu_assignment_plan:
                     remove_keys.update(gpu_assignment_plan.get("env_removals") or [])
                 remove_keys.difference_update(updates)
@@ -18751,6 +19166,110 @@ def _capture_container_state(container: str) -> dict[str, bool]:
     return {"exists": True, "running": value == "true"}
 
 
+def _dashboard_container_mode() -> dict:
+    """Read only the fixed ODS API container; never publish its environment."""
+    container = 'ods-dashboard-api'
+    if not _container_exists(container):
+        return {'exists': False, 'running': False, 'mode': 'unknown', 'healthy': False}
+    result = subprocess.run(
+        ['docker', 'inspect', '--type', 'container', '--format',
+         '{"running":{{json .State.Running}},"env":{{json .Config.Env}},'
+         '"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}"none"{{end}}}',
+         container], capture_output=True, text=True, timeout=15,
+    )
+    if result.returncode:
+        raise RuntimeError('Dashboard container inspection failed')
+    try:
+        value = json.loads(result.stdout)
+        env = value['env']
+        if not isinstance(env, list) or type(value['running']) is not bool:
+            raise ValueError()
+        modes = [entry.partition('=')[2] for entry in env
+                 if isinstance(entry, str) and entry.startswith('ODS_MODE=')]
+        mode = modes[0] if len(modes) == 1 else 'unknown'
+        mode = 'local' if mode == 'lemonade' else mode
+        if mode not in {'local', 'cloud', 'hybrid'}:
+            mode = 'unknown'
+        return {'exists': True, 'running': value['running'], 'mode': mode,
+                'healthy': value['health'] == 'healthy'}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError('Dashboard container inspection was invalid') from exc
+
+
+def _dashboard_mode_status() -> dict:
+    config = load_env(INSTALL_DIR / '.env')
+    desired = config.get('ODS_MODE', 'unknown')
+    desired = 'local' if desired == 'lemonade' else desired
+    state = _dashboard_container_mode()
+    lifecycle = _model_lifecycle_status()
+    pending = _pixel_model_hold_pending()
+    matched = desired in {'local', 'cloud', 'hybrid'} and state['mode'] == desired
+    return {'configuredMode': desired if desired in {'local', 'cloud', 'hybrid'} else 'unknown',
+            'containerMode': state['mode'], 'running': state['running'], 'healthy': state['healthy'],
+            'matches': matched, 'pending': pending,
+            'lifecycleActive': bool(lifecycle.get('lifecycleActive')),
+            'reconciling': lifecycle.get('activeOperation') == 'dashboard_mode_reconcile',
+            'ready': bool(matched and state['running'] and state['healthy'] and not pending
+                          and not lifecycle.get('lifecycleActive'))}
+
+
+class _DashboardModeRefreshError(RuntimeError):
+    def __init__(self, stage, cause):
+        super().__init__('Dashboard refresh failed')
+        self.stage = stage
+        self.failure_type = type(cause).__name__
+
+
+def _reconcile_dashboard_mode() -> dict:
+    """Recreate a stale API after the provider request has already completed.
+
+    The caller may disconnect when its API is replaced. Only subsequent reads
+    prove convergence; a retry compares the durable desired mode to Docker and
+    never resubmits the preceding provider mutation.
+    """
+    config = load_env(INSTALL_DIR / '.env')
+    desired = config.get('ODS_MODE')
+    desired = 'local' if desired == 'lemonade' else desired
+    if desired not in {'local', 'cloud', 'hybrid'}:
+        raise RuntimeError('Configured dashboard mode is unknown')
+    if _pixel_model_hold_pending():
+        raise _PixelModelTransactionUncertain('Recover the pending model transaction before refreshing the dashboard')
+    state = _dashboard_container_mode()
+    if not state['exists'] or not state['running']:
+        return {'recreated': False, 'reason': 'not_running'}
+    if state['mode'] == desired:
+        if not state['healthy']:
+            raise RuntimeError('Dashboard mode is current but its container is unhealthy')
+        return {'recreated': False, 'reason': 'already_current'}
+    transaction = _begin_pixel_model_transaction(config)
+    stage = 'recreate'
+    try:
+        if not _restart_existing_container('ods-dashboard-api', state, recreate=True,
+                                           dashboard_mode_refresh=True):
+            raise RuntimeError('Dashboard container could not be recreated')
+        stage = 'health'
+        _wait_for_container_health('ods-dashboard-api')
+        stage = 'verify'
+        current = _dashboard_container_mode()
+        if (not current['running'] or not current['healthy'] or current['mode'] != desired
+                or load_env(INSTALL_DIR / '.env').get('ODS_MODE') != config.get('ODS_MODE')):
+            raise RuntimeError('Dashboard mode convergence was not proved')
+    except Exception as exc:
+        if transaction is not None:
+            transaction.verify_held()
+            if not _prove_pixel_model_contract(config, transaction.previous):
+                raise _PixelModelTransactionUncertain('Unchanged model could not be proved; model recovery is required')
+            transaction.finish('rollback')
+        raise _DashboardModeRefreshError(stage, exc) from exc
+    if transaction is not None:
+        # No model apply occurred. Release the same, proven model unchanged.
+        transaction.verify_held()
+        if not _prove_pixel_model_contract(config, transaction.previous):
+            raise _PixelModelTransactionUncertain('Unchanged model could not be proved; model recovery is required')
+        transaction.finish('rollback')
+    return {'recreated': True, 'reason': 'mode_refreshed'}
+
+
 class ContainerUnhealthyError(RuntimeError):
     """A running dependent reached Docker's explicit unhealthy state."""
 
@@ -18801,6 +19320,7 @@ def _restart_existing_container(
     expected_state: dict[str, bool] | None = None,
     *,
     recreate: bool = False,
+    dashboard_mode_refresh: bool = False,
 ) -> bool:
     """Restart or recreate a dependent only when it was already running.
 
@@ -18819,7 +19339,12 @@ def _restart_existing_container(
     if not current["exists"] or not current["running"]:
         raise RuntimeError(f"{container} stopped during model activation")
     if recreate:
-        ok, error = docker_compose_recreate([container.removeprefix("ods-")])
+        if dashboard_mode_refresh:
+            if container != 'ods-dashboard-api':
+                raise RuntimeError('Dashboard mode refresh is scoped to its API')
+            ok, error = docker_compose_recreate(['dashboard-api'], _dashboard_mode_refresh=True)
+        else:
+            ok, error = docker_compose_recreate([container.removeprefix("ods-")])
         if not ok:
             raise RuntimeError(f"Could not recreate {container}: {error}")
     else:
@@ -20524,6 +21049,37 @@ def _litellm_route_failure(env: dict, *, model: str = "ods/current") -> tuple[in
     return status, _provider_error_text(line) or f"HTTP {status}", provider
 
 
+def _litellm_exchange(env: dict, path: str, payload: dict, timeout: float) -> tuple[int, str]:
+    """``(http_status, text)`` of one ods/current request to the active LiteLLM.
+
+    The ``exchange`` model_profile's probes take, aimed at the gateway alias
+    instead of llama-server. Error statuses are returned; OSError when LiteLLM
+    does not answer in time. The key travels on stdin (see
+    _litellm_route_failure).
+    """
+    host = "ods-litellm" if os.environ.get("ODS_HOST_INSTALL_DIR") else "127.0.0.1"
+    port = str(env.get("LITELLM_PORT") or "4000")
+    api_key = str(env.get("LITELLM_KEY") or env.get("LITELLM_MASTER_KEY") or "")
+    seconds = max(1, int(timeout))
+    command = [
+        "curl", "-s", "--max-time", str(seconds), "--max-filesize", "65536",
+        "-w", "\n%{http_code}", "-X", "POST", f"http://{host}:{port}{path}",
+        "-H", "Content-Type: application/json", "-H", "@-",
+        "-d", json.dumps({**payload, "model": "ods/current"}),
+    ]
+    try:
+        result = subprocess.run(
+            command, capture_output=True, encoding="utf-8", errors="replace", timeout=seconds + 5,
+            input=f"Authorization: Bearer {api_key}\n",
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OSError("LiteLLM did not answer in time") from exc
+    body, _, code = result.stdout.rpartition("\n")
+    if result.returncode != 0 or not code.isdigit() or code == "000":
+        raise OSError(f"LiteLLM did not answer (curl exit {result.returncode})")
+    return int(code), body
+
+
 def _read_hermes_container_config() -> str:
     if not _container_running("ods-hermes"):
         raise RuntimeError("Hermes live config is host-inaccessible and ods-hermes is not running")
@@ -20979,6 +21535,139 @@ def _select_runtime_profile(model: dict, env: dict) -> dict | None:
     return None
 
 
+def _rollback_macos_native_llama_start(receipt: dict) -> None:
+    from macos_native_service import NativeService
+    binary = Path(receipt["identity"][-1])
+    NativeService(INSTALL_DIR, binary, INSTALL_DIR / "data" / ".llama-server.pid").rollback(receipt)
+
+
+def _macos_native_llama_binaries(env: dict) -> tuple[Path, ...]:
+    """Use deployment metadata, never a model path or executable basename."""
+    binaries = [INSTALL_DIR / "bin" / "llama-server"]
+    profile = _model_stores.registered_runtime_profile(
+        INSTALL_DIR / "data", env.get("GGUF_FILE", ""),
+    )
+    if profile:
+        binaries.append(Path(profile["executable"]))
+    if any(not path.is_absolute() for path in binaries):
+        raise RuntimeError("Native llama executable must be an absolute deployment path")
+    return tuple(dict.fromkeys(path.resolve() for path in binaries))
+
+
+def _macos_native_llama_processes(env: dict) -> tuple[tuple, ...]:
+    """Enumerate numeric PIDs, then prove executable, owner and birth natively."""
+    import errno
+    from pixel_macos_process import ProcessIdentityError, process_identity
+
+    uid, gid = os.getuid(), os.getgid()
+    if uid == 0:
+        raise RuntimeError("Native llama inspection requires the installation owner")
+    binaries = _macos_native_llama_binaries(env)
+    result = subprocess.run(
+        ["ps", "-axo", "pid=,uid="],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    lines = result.stdout.splitlines()
+    if result.returncode or not lines or len(lines) > 262144:
+        raise RuntimeError("Could not inspect native llama processes")
+    identities = []
+    for line in lines:
+        parts = line.split()
+        if (len(parts) != 2 or not parts[0].isascii() or not parts[0].isdigit()
+                or not parts[1].isascii() or not parts[1].removeprefix("-").isdigit()
+                or not 0 < int(parts[0]) <= 2147483647):
+            raise RuntimeError("Could not parse native process enumeration")
+        pid, owner = map(int, parts)
+        if not -2147483648 <= owner < 4294967295:
+            raise RuntimeError("Could not parse native process owner")
+        if owner != uid:
+            continue
+        for binary in binaries:
+            try:
+                identity = process_identity(pid, uid=uid, gid=gid, executable=str(binary))
+            except ProcessIdentityError as exc:
+                if exc.errno == errno.ESRCH:
+                    break  # The enumerated process exited before inspection.
+                if str(exc) == "gateway-process-executable-mismatch":
+                    continue
+                raise RuntimeError("Could not prove native llama process ownership") from exc
+            identities.append(identity)
+            break
+    return tuple(identities)
+
+
+def _macos_native_llama_present() -> bool:
+    """Preserve loaded jobs and kernel-identified installation processes."""
+    for domain in (f"gui/{os.getuid()}", f"user/{os.getuid()}"):
+        job = subprocess.run(
+            ["launchctl", "print", f"{domain}/com.ods.llama-server"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if job.returncode == 0:
+            return True
+        if job.returncode == 113:
+            continue  # ESRCH: the named service is not loaded.
+        # A nonzero job lookup alone cannot establish that its domain is absent.
+        probe = subprocess.run(
+            ["launchctl", "print", domain],
+            capture_output=True, text=True, timeout=10, check=False,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+        kind, owner = domain.split("/", 1)
+        missing_messages = {f"Could not find domain for {domain}"}
+        if kind == "gui":
+            missing_messages.add(f"Could not find domain for user gui: {owner}")
+        if not (probe.returncode in {1, 3, 5, 112}
+                and missing_messages.intersection(probe.stderr.splitlines())):
+            raise RuntimeError("Could not inspect the native llama LaunchAgent")
+    return bool(_macos_native_llama_processes(load_env(INSTALL_DIR / ".env")))
+
+
+def _macos_native_llama_identity(pid: int, executable: Path) -> tuple:
+    from pixel_macos_process import process_identity
+    return process_identity(
+        pid, uid=os.getuid(), gid=os.getgid(), executable=str(executable.resolve()),
+    )
+
+
+def _macos_native_llama_identity_live(identity: tuple) -> bool:
+    import errno
+    from pixel_macos_process import ProcessIdentityError
+    try:
+        current = _macos_native_llama_identity(identity[0], Path(identity[-1]))
+    except ProcessIdentityError as exc:
+        if exc.errno == errno.ESRCH or str(exc) in {
+            "gateway-process-mismatch", "gateway-process-executable-mismatch",
+            "gateway-process-owner-mismatch", "gateway-process-changed",
+        }:
+            return False
+        raise RuntimeError("Could not inspect the newly started native llama process") from exc
+    return current == identity
+
+
+def _wait_for_macos_native_llama_health(env: dict, *, expected_identity=None) -> None:
+    """Allow cold loading, but stop waiting when our exact new process exits."""
+    deadline = time.monotonic() + 300
+    while True:
+        if expected_identity is not None and not _macos_native_llama_identity_live(expected_identity):
+            raise RuntimeError("New native llama-server exited before becoming healthy")
+        healthy = False
+        try:
+            healthy = _runtime_health(env) == "ok"
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # The live producer may not have bound its listener yet.
+        if healthy:
+            if expected_identity is not None and not _macos_native_llama_identity_live(expected_identity):
+                raise RuntimeError("New native llama-server changed during health verification")
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Native llama-server did not become healthy during remote deactivation")
+        time.sleep(min(2, remaining))
+
+
+
+
 def _stop_macos_native_llama_server(pid_file: Path) -> None:
     """Stop only the PID-file-owned native llama-server process."""
     service_script = INSTALL_DIR / "installers" / "macos" / "lib" / "native-llama-service.sh"
@@ -21081,8 +21770,13 @@ def _native_llama_tuning_arguments(
         ("LLAMA_ARG_CACHE_RAM", "--cache-mib"),
         ("LLAMA_ARG_SLEEP_IDLE_SECONDS", "--idle-seconds"),
         ("LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT", "--min-spacing"),
+        ("LLAMA_ARG_UBATCH", "--ubatch"),
     ) + _MACOS_QUALIFIED_DRAFT_KEYS
     explicit = any(env.get(key, "").strip() for key, _ in tuning_keys)
+    if not defaults and env.get("LLAMA_ARG_UBATCH", "").strip():
+        raise RuntimeError(
+            "LLAMA_ARG_UBATCH is not supported with a registered native runtime profile"
+        )
     fallback = ["--reasoning-format", reasoning_format] if defaults and reasoning_format else []
     if not explicit and not defaults:
         return []
@@ -21125,7 +21819,8 @@ def _restart_macos_native_llama_server(
     _launch_native_llama_server(env_path, llama_bin, llama_log, pid_file)
 
 
-def _launch_native_llama_server(env_path: Path, llama_bin: Path, llama_log: Path, pid_file: Path):
+def _launch_native_llama_server(env_path: Path, llama_bin: Path, llama_log: Path, pid_file: Path,
+                                *, preserve_existing=False):
     """Launch the native (Metal) llama-server process and write its PID file.
 
     Reads the current .env for model and llama.cpp runtime settings so the
@@ -21145,6 +21840,12 @@ def _launch_native_llama_server(env_path: Path, llama_bin: Path, llama_log: Path
     if reasoning.strip().lower() in {"off", "on", "auto"}:
         reasoning = reasoning.strip().lower()
     reasoning_fmt = {"off": "none", "on": "deepseek"}.get(reasoning, reasoning)
+    # Validate explicit tuning before touching a working bridge or listener.
+    helper_reasoning = platform.system() == "Darwin" and profile is None
+    tuning_args = _native_llama_tuning_arguments(
+        env, llama_bin, defaults=profile is None,
+        reasoning_format=reasoning_fmt if helper_reasoning else "",
+    )
     # UI LAN access must not publish an unauthenticated inference endpoint.
     bind_addr = "127.0.0.1"
     _disable_conflicting_macos_bridge(env, bind_addr, _MACOS_LLM_BRIDGE_LABEL)
@@ -21185,7 +21886,6 @@ def _launch_native_llama_server(env_path: Path, llama_bin: Path, llama_log: Path
     # On macOS the default runtime gets its reasoning flags from the tuning
     # helper below (--reasoning on b9014, where --reasoning-format none put an
     # empty think block into every reply). Everything else passes the format.
-    helper_reasoning = platform.system() == "Darwin" and profile is None
     if not helper_reasoning:
         args.extend(["--reasoning-format", reasoning_fmt])
     args.append("--metrics")
@@ -21207,16 +21907,14 @@ def _launch_native_llama_server(env_path: Path, llama_bin: Path, llama_log: Path
         value = env.get(env_key, "").strip()
         if value:
             args.extend([flag, value])
-    args.extend(_native_llama_tuning_arguments(
-        env,
-        llama_bin,
-        defaults=profile is None,
-        reasoning_format=reasoning_fmt if helper_reasoning else "",
-    ))
+    args.extend(tuning_args)
     if _normalize_key(env.get("LLAMA_ARG_NO_CACHE_PROMPT")) not in {"", "0", "false", "off", "no"}:
         args.append("--no-cache-prompt")
     llama_log.parent.mkdir(parents=True, exist_ok=True)
     pid_file.parent.mkdir(parents=True, exist_ok=True)
+    if platform.system() == "Darwin" and preserve_existing:
+        from macos_native_service import NativeService
+        return NativeService(INSTALL_DIR, llama_bin, pid_file).ensure(args[1:])
     service_script = INSTALL_DIR / "installers" / "macos" / "lib" / "native-llama-service.sh"
     if platform.system() == "Darwin" and service_script.is_file():
         bash = _find_usable_bash()
@@ -21244,8 +21942,9 @@ def _launch_native_llama_server(env_path: Path, llama_bin: Path, llama_log: Path
             managed_pid = int(pid_file.read_text(encoding="utf-8").strip())
         except (OSError, ValueError) as exc:
             raise RuntimeError("macOS native llama service did not record its PID") from exc
+        identity = _macos_native_llama_identity(managed_pid, llama_bin)
         logger.info("Native llama-server LaunchAgent started (pid %d, model %s)", managed_pid, gguf_file)
-        return
+        return identity
 
     with open(llama_log, "a") as log_f:
         proc = subprocess.Popen(
@@ -21255,6 +21954,8 @@ def _launch_native_llama_server(env_path: Path, llama_bin: Path, llama_log: Path
         )
     pid_file.write_text(str(proc.pid), encoding="utf-8")
     logger.info("Native llama-server launched (pid %d, model %s)", proc.pid, gguf_file)
+    if platform.system() == "Darwin":
+        return _macos_native_llama_identity(proc.pid, llama_bin)
 
 
 _RUNTIME_LOG_EXCERPT_MAX_LINES = 12
