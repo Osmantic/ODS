@@ -151,6 +151,47 @@ def test_workspace_file_tool_and_traversal_defense(tmp_path, monkeypatch):
     assert not (tmp_path / "escape.txt").exists()
 
 
+def test_workspace_file_tool_unclosed_and_tool_call_formats(tmp_path, monkeypatch):
+    import config
+    import native_llm
+
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+
+    # Test 1: Unclosed <ods_write_file> due to hitting token limit before closing tag
+    truncated_reply = (
+        "Building game...\n"
+        '<ods_write_file path="game/snake.js">\n'
+        "const canvas = document.getElementById('canvas');\n"
+        "// truncated by length"
+    )
+    d1 = native_llm.execute_workspace_file_blocks(truncated_reply)
+    assert len(d1) == 1
+    assert d1[0]["path"] == "game/snake.js"
+    assert (tmp_path / "workspace" / "game" / "snake.js").is_file()
+
+    # Test 2: <tool_call> JSON format
+    tool_reply = (
+        '<tool_call>\n'
+        '{"name": "write_file", "arguments": {"path": "game/style.css", "content": "body { margin: 0; }"}}\n'
+        '</tool_call>'
+    )
+    d2 = native_llm.execute_workspace_file_blocks(tool_reply)
+    assert len(d2) == 1
+    assert d2[0]["path"] == "game/style.css"
+    assert (tmp_path / "workspace" / "game" / "style.css").read_text(encoding="utf-8") == "body { margin: 0; }"
+
+    # Test 3: Markdown code fence with filename
+    md_reply = (
+        '```html filename="game/index.html"\n'
+        '<!DOCTYPE html><html><head></head><body><h1>Snake</h1></body></html>\n'
+        '```'
+    )
+    d3 = native_llm.execute_workspace_file_blocks(md_reply)
+    assert len(d3) == 1
+    assert d3[0]["path"] == "game/index.html"
+    assert "<h1>Snake</h1>" in (tmp_path / "workspace" / "game" / "index.html").read_text(encoding="utf-8")
+
+
 def test_local_chat_router_and_portal_bridge_in_windows_desktop(tmp_path, monkeypatch):
     import config
     import main

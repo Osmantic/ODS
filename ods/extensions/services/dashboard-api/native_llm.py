@@ -32,10 +32,23 @@ from gpu import get_gpu_info, read_windows_user_gpu_preference
 logger = logging.getLogger(__name__)
 
 DEFAULT_NATIVE_SYSTEM_PROMPT = (
-    "You are ODS, a helpful, accurate, and responsive local AI assistant running natively on Windows. "
-    "Provide clear, well-structured answers using standard Markdown formatting. "
-    "When asked to write code or create games, web apps, tools, or scripts, output clean, complete, runnable code "
-    "in standard Markdown fenced code blocks with clear filenames."
+    "You are ODS, the resident AI assistant on this Windows ODS installation. "
+    "You have access to a sandboxed workspace and a live preview environment in Portal.\n\n"
+    "## Workspace Tools & File Operations\n"
+    "You have direct workspace tools to create, write, and manage project files. "
+    "When the user asks you to create, code, build, or update games, web applications, tools, scripts, or multi-file projects:\n"
+    "1. WRITE FILES DIRECTLY: Use the `<ods_write_file path=\"...\">...</ods_write_file>` tool block or markdown code fences with the filename specified (e.g. ```html filename=\"index.html\" or ```html index.html).\n"
+    "2. DO NOT DUMP RAW CODE IN CHAT EXPLANATIONS: Keep your conversational response concise and focused (e.g., summarize what you created, explain how it works, and invite the user to test it). Put the full implementation inside the workspace file blocks.\n"
+    "3. WEB APPS & GAMES: Always include an `index.html` file in the project so the built-in Portal Workspace can immediately render and preview it.\n"
+    "4. MULTI-FILE PROJECTS: Write complete, functional files (HTML, CSS, JS, Python, etc.) using separate file blocks.\n\n"
+    "Example of creating a file:\n"
+    "<ods_write_file path=\"index.html\">\n"
+    "<!DOCTYPE html>\n"
+    "<html>\n"
+    "<head><title>App</title><link rel=\"stylesheet\" href=\"style.css\"></head>\n"
+    "<body><script src=\"app.js\"></script></body>\n"
+    "</html>\n"
+    "</ods_write_file>\n"
 )
 
 MAX_CONVERSATIONS = 200
@@ -715,9 +728,26 @@ def extract_document_text(filename: str, raw_bytes: bytes, content_type: str = "
 
 
 def get_workspace_root() -> Path:
-    """Return the sandboxed workspace directory for files created by local chat."""
-    data_dir = getattr(config, "DATA_DIR", None) or os.environ.get("ODS_DATA_DIR")
-    base = Path(data_dir) if data_dir else (Path.home() / "ods" / "data")
+    """Return the sandboxed workspace directory for files created by local chat.
+
+    Prioritizes ODS_WORKSPACE_DIR, then DATA_DIR / workspace, then INSTALL_DIR / data / workspace,
+    falling back to ~/ods/data/workspace.
+    """
+    env_ws = os.environ.get("ODS_WORKSPACE_DIR", "").strip()
+    if env_ws:
+        root = Path(env_ws)
+        root.mkdir(parents=True, exist_ok=True)
+        return root.resolve()
+
+    data_dir = getattr(config, "DATA_DIR", None) or os.environ.get("ODS_DATA_DIR", "").strip()
+    if data_dir:
+        base = Path(data_dir)
+    else:
+        install_dir = getattr(config, "INSTALL_DIR", None) or os.environ.get("ODS_INSTALL_DIR", "").strip()
+        if install_dir:
+            base = Path(install_dir) / "data"
+        else:
+            base = Path.home() / "ods" / "data"
     root = base / "workspace"
     root.mkdir(parents=True, exist_ok=True)
     return root.resolve()
@@ -767,10 +797,16 @@ def execute_workspace_file_blocks(reply_text: str) -> list[dict[str, Any]]:
 
     written_paths: set[str] = set()
 
-    # 1. Structured <ods_write_file path="..."> tags
+    # 1. Structured <ods_write_file path="..."> tags (closed or unclosed at EOF)
+    write_block_pattern = re.compile(
+        r'<ods_write_file\s+path="([^"\r\n]{1,180})"\s*>\r?\n?(.*?)(?:</ods_write_file>|\Z)',
+        re.DOTALL,
+    )
     if "<ods_write_file" in reply_text:
-        for match in _WRITE_FILE_BLOCK_RE.finditer(reply_text):
+        for match in write_block_pattern.finditer(reply_text):
             rel_path, body = match.group(1).strip(), match.group(2)
+            if not body.strip():
+                continue
             try:
                 record = write_workspace_file(rel_path, body)
                 delivered.append(record)
@@ -778,10 +814,33 @@ def execute_workspace_file_blocks(reply_text: str) -> list[dict[str, Any]]:
             except ValueError as exc:
                 logger.warning("Refused workspace file write %r: %s", rel_path, exc)
 
-    # 2. Markdown annotated code blocks (```lang filename.ext)
-    for match in _MARKDOWN_CODE_FILE_RE.finditer(reply_text):
+    # 2. JSON tool call format: <tool_call>{"name":"write_file","arguments":{"path":"...","content":"..."}}</tool_call>
+    tool_call_pattern = re.compile(
+        r'<tool_call>\s*(\{.*?\})\s*</tool_call>',
+        re.DOTALL,
+    )
+    for match in tool_call_pattern.finditer(reply_text):
+        try:
+            tc = json.loads(match.group(1))
+            if isinstance(tc, dict) and tc.get("name") in ("write_file", "write_workspace_file", "create_file"):
+                args = tc.get("arguments") or tc.get("parameters") or {}
+                rel_path = str(args.get("path") or args.get("filename") or args.get("relative_path") or "").strip()
+                body = str(args.get("content") or args.get("body") or "")
+                if rel_path and body and rel_path not in written_paths:
+                    record = write_workspace_file(rel_path, body)
+                    delivered.append(record)
+                    written_paths.add(record["path"])
+        except Exception:
+            pass
+
+    # 3. Markdown annotated code blocks (```lang filename.ext or ```lang filename="filename.ext")
+    markdown_code_pattern = re.compile(
+        r'```(?:[a-zA-Z0-9_-]+)?(?:\s+(?:filename=)?["\']?([A-Za-z0-9_.\-/]{1,180}\.[a-zA-Z0-9]{1,10})["\']?)\r?\n(.*?)(?:```|\Z)',
+        re.DOTALL,
+    )
+    for match in markdown_code_pattern.finditer(reply_text):
         rel_path, body = match.group(1).strip(), match.group(2)
-        if rel_path in written_paths:
+        if rel_path in written_paths or not body.strip():
             continue
         try:
             record = write_workspace_file(rel_path, body)
@@ -790,14 +849,14 @@ def execute_workspace_file_blocks(reply_text: str) -> list[dict[str, Any]]:
         except ValueError as exc:
             logger.warning("Refused workspace markdown file write %r: %s", rel_path, exc)
 
-    # 3. Code block preceded by filename header (e.g. ### index.html or `index.html`:)
+    # 4. Code block preceded by filename header (e.g. ### index.html or `index.html`:)
     header_re = re.compile(
-        r'(?:^|\n)(?:###?\s*|\*\*)?([A-Za-z0-9_.\-/]{1,180}\.[a-zA-Z0-9]{1,10})(?:\*\*)?\s*:\s*\r?\n```(?:[a-zA-Z0-9_-]+)?\r?\n(.*?)```',
+        r'(?:^|\n)(?:###?\s*|\*\*)?([A-Za-z0-9_.\-/]{1,180}\.[a-zA-Z0-9]{1,10})(?:\*\*)?\s*:\s*\r?\n```(?:[a-zA-Z0-9_-]+)?\r?\n(.*?)(?:```|\Z)',
         re.DOTALL,
     )
     for match in header_re.finditer(reply_text):
         rel_path, body = match.group(1).strip(), match.group(2)
-        if rel_path in written_paths:
+        if rel_path in written_paths or not body.strip():
             continue
         try:
             record = write_workspace_file(rel_path, body)
@@ -806,14 +865,16 @@ def execute_workspace_file_blocks(reply_text: str) -> list[dict[str, Any]]:
         except ValueError as exc:
             logger.warning("Refused workspace header file write %r: %s", rel_path, exc)
 
-    # 4. Standard HTML block containing <!DOCTYPE html> or <html
+    # 5. Standard HTML block containing <!DOCTYPE html> or <html
     if "index.html" not in written_paths:
         generic_html_re = re.compile(
-            r'```(?:html)?\r?\n(<!DOCTYPE\s+html.*?)```',
+            r'```(?:html)?\r?\n(<!DOCTYPE\s+html.*?)(?:```|\Z)',
             re.DOTALL | re.IGNORECASE,
         )
         for match in generic_html_re.finditer(reply_text):
             body = match.group(1)
+            if not body.strip():
+                continue
             try:
                 record = write_workspace_file("index.html", body)
                 delivered.append(record)
@@ -959,12 +1020,14 @@ async def stream_native_chat_completion(
         else:
             sanitized_messages.append(msg)
 
+    default_reserve = min(4096, max(1024, effective_window // 2))
+    reserve_tokens = max_tokens or default_reserve
     budget: BudgetedContext = plan_context_budget(
         sanitized_messages,
         system_prompt=system_prompt,
         context_window=effective_window,
         context_start=context_start,
-        reserve_output_tokens=max_tokens or 1024,
+        reserve_output_tokens=reserve_tokens,
     )
 
     request_body: dict[str, Any] = {
