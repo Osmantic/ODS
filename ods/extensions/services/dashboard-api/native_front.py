@@ -251,7 +251,8 @@ async def _handle_pixel_preview(scope: Scope, send: Send, path: str) -> bool:
 
     # 1. Workspace Manifest for PortalWorkspace
     if rel == "__ods_manifest__.json":
-        manifest_file = workspace_root.parent / "workspace_manifest.json"
+        snap_manifest = workspace_root / ".ods_snapshots" / _site_id / "__ods_manifest__.json"
+        manifest_file = snap_manifest if snap_manifest.is_file() else (workspace_root.parent / "workspace_manifest.json")
         if manifest_file.is_file():
             try:
                 data = manifest_file.read_bytes()
@@ -271,9 +272,46 @@ async def _handle_pixel_preview(scope: Scope, send: Send, path: str) -> bool:
         )
         return True
 
-    # 2. Workspace static files
+    # 2. Workspace Changes for PixelSnapshotChanges
+    if rel.startswith("__ods_changes__/"):
+        target_name = rel[len("__ods_changes__/"):].split("/")[-1]
+        changes_file = workspace_root / ".ods_snapshots" / _site_id / "__ods_changes__" / target_name
+        if not changes_file.is_file():
+            changes_file = workspace_root / ".ods_snapshots" / _site_id / "__ods_changes__" / "initial.json"
+        if changes_file.is_file():
+            try:
+                data = changes_file.read_bytes()
+                headers = [
+                    (b"content-type", b"application/json; charset=utf-8"),
+                    (b"content-length", str(len(data)).encode("ascii")),
+                    (b"cache-control", b"no-store"),
+                    *SECURITY_HEADERS,
+                ]
+                await send({"type": "http.response.start", "status": 200, "headers": headers})
+                await send({"type": "http.response.body", "body": data})
+                return True
+            except Exception:
+                pass
+        await _send_json_response(
+            send, 404, {"detail": "Changes unavailable"}, extra_headers=[(b"cache-control", b"no-store")]
+        )
+        return True
+
+    # 3. Workspace static files
     target_rel = "index.html" if rel in ("", "index.html", "__ods_view__.html") else rel
     target_file = (workspace_root / target_rel).resolve()
+    if not target_file.is_file():
+        # Check if project relativeDirectory or workspace contains file
+        snap_manifest = workspace_root / ".ods_snapshots" / _site_id / "__ods_manifest__.json"
+        if snap_manifest.is_file():
+            try:
+                for cand in workspace_root.glob(f"**/{target_rel}"):
+                    if cand.is_file():
+                        target_file = cand.resolve()
+                        break
+            except Exception:
+                pass
+
     try:
         target_file.relative_to(workspace_root.resolve())
     except (ValueError, RuntimeError):

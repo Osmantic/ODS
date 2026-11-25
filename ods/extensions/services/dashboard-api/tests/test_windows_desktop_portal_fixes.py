@@ -560,6 +560,103 @@ async def test_native_front_pixel_preview_serving(tmp_path, monkeypatch):
     assert handled is True
     assert any(m.get("status") == 404 for m in sent_messages)
 
+    # 4. Changes endpoint returns valid snapshot changes
+    sent_messages.clear()
+    changes_dir = workspace / ".ods_snapshots" / f"site-{'c' * 24}" / "__ods_changes__"
+    changes_dir.mkdir(parents=True, exist_ok=True)
+    (changes_dir / "initial.json").write_text(json.dumps({
+        "schemaVersion": 1,
+        "scope": "published-snapshots",
+        "siteId": f"site-{'c' * 24}",
+        "sha256": "d" * 64,
+        "beforeSiteId": None,
+        "beforeSha256": None,
+        "changes": [{
+            "path": "index.html",
+            "change": "published",
+            "additions": 1,
+            "deletions": 0,
+            "truncated": False,
+            "diff": [{"type": "add", "text": "<h1>Hello Game</h1>", "oldLine": None, "newLine": 1}],
+        }],
+    }), encoding="utf-8")
+
+    changes_path = f"/pixel-preview/site-{'c' * 24}/__ods_changes__/initial.json"
+    handled = await native_front._handle_pixel_preview({"type": "http"}, fake_send, changes_path)
+    assert handled is True
+    assert any(m.get("status") == 200 for m in sent_messages)
+    assert any(b'"scope": "published-snapshots"' in m.get("body", b"") for m in sent_messages)
+
+
+def test_workspace_comment_header_file_extraction(tmp_path, monkeypatch):
+    """Verify execute_workspace_file_blocks extracts file path from first-line comments in code blocks."""
+    monkeypatch.setenv("ODS_WORKSPACE_DIR", str(tmp_path / "workspace"))
+    import native_llm
+
+    reply = (
+        "Here is the storage.js file with the window.ParallelStorage module implemented as requested:\n\n"
+        "```javascript\n"
+        "// playground/parallel-ods/storage.js\n\n"
+        "/**\n"
+        " * window.ParallelStorage Module\n"
+        " */\n"
+        "const STORAGE_KEY = 'parallel-ods-chats';\n"
+        "```"
+    )
+    delivered = native_llm.execute_workspace_file_blocks(reply)
+    assert len(delivered) == 1
+    assert delivered[0]["path"] == "playground/parallel-ods/storage.js"
+    saved = tmp_path / "workspace" / "playground" / "parallel-ods" / "storage.js"
+    assert saved.is_file()
+    assert "STORAGE_KEY" in saved.read_text(encoding="utf-8")
+
+
+def test_workspace_candidate_prompt_file_extraction(tmp_path, monkeypatch):
+    """Verify execute_workspace_file_blocks extracts candidate path from user prompt when block is unannotated."""
+    monkeypatch.setenv("ODS_WORKSPACE_DIR", str(tmp_path / "workspace"))
+    import native_llm
+
+    user_prompt = "Remember to create ONLY playground/parallel-ods/storage.js and do not touch or create any other files."
+    reply = (
+        "Here is the code implemented:\n\n"
+        "```javascript\n"
+        "window.ParallelStorage = { init() {} };\n"
+        "```"
+    )
+    delivered = native_llm.execute_workspace_file_blocks(reply, user_prompt=user_prompt)
+    assert len(delivered) == 1
+    assert delivered[0]["path"] == "playground/parallel-ods/storage.js"
+    saved = tmp_path / "workspace" / "playground" / "parallel-ods" / "storage.js"
+    assert saved.is_file()
+    assert "ParallelStorage" in saved.read_text(encoding="utf-8")
+
+
+def test_create_workspace_preview_record_project_subfolder(tmp_path, monkeypatch):
+    """Verify project subfolders set relativeDirectory and auto-generate index.html preview."""
+    monkeypatch.setenv("ODS_WORKSPACE_DIR", str(tmp_path / "workspace"))
+    import native_llm
+
+    files = [
+        {"path": "playground/parallel-ods/storage.js", "sizeBytes": 1890, "sha256": "f" * 64},
+    ]
+    preview, manifest = native_llm.create_workspace_preview_record(files, listener_port=3101)
+
+    assert preview["relativeDirectory"] == "playground/parallel-ods"
+    assert preview["schemaVersion"] == 1
+    assert preview["kind"] == "ods-pixel-workspace-preview"
+    # Auto-generated index.html + storage.js = 2 files
+    assert preview["files"] == 2
+    assert len(manifest["files"]) == 2
+    assert any(f["path"] == "index.html" for f in manifest["files"])
+    assert any(f["path"] == "storage.js" for f in manifest["files"])
+
+    # Check snapshots created on disk
+    snap_changes = tmp_path / "workspace" / ".ods_snapshots" / preview["siteId"] / "__ods_changes__" / "initial.json"
+    assert snap_changes.is_file()
+    snap_data = json.loads(snap_changes.read_text(encoding="utf-8"))
+    assert snap_data["scope"] == "published-snapshots"
+    assert len(snap_data["changes"]) == 2
+
 
 @pytest.mark.asyncio
 async def test_windows_desktop_model_profile_and_recovery(monkeypatch):

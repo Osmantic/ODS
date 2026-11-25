@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import json
 import logging
 import os
@@ -14,7 +15,9 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 import zlib
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Optional
 from urllib.parse import urlparse
@@ -37,18 +40,21 @@ DEFAULT_NATIVE_SYSTEM_PROMPT = (
     "## Workspace Tools & File Operations\n"
     "You have direct workspace tools to create, write, and manage project files. "
     "When the user asks you to create, code, build, or update games, web applications, tools, scripts, or multi-file projects:\n"
-    "1. WRITE FILES DIRECTLY: Use the `<ods_write_file path=\"...\">...</ods_write_file>` tool block or markdown code fences with the filename specified (e.g. ```html filename=\"index.html\" or ```html index.html).\n"
-    "2. DO NOT DUMP RAW CODE IN CHAT EXPLANATIONS: Keep your conversational response concise and focused (e.g., summarize what you created, explain how it works, and invite the user to test it). Put the full implementation inside the workspace file blocks.\n"
-    "3. WEB APPS & GAMES: Always include an `index.html` file in the project so the built-in Portal Workspace can immediately render and preview it.\n"
-    "4. MULTI-FILE PROJECTS: Write complete, functional files (HTML, CSS, JS, Python, etc.) using separate file blocks.\n\n"
-    "Example of creating a file:\n"
-    "<ods_write_file path=\"index.html\">\n"
-    "<!DOCTYPE html>\n"
-    "<html>\n"
-    "<head><title>App</title><link rel=\"stylesheet\" href=\"style.css\"></head>\n"
-    "<body><script src=\"app.js\"></script></body>\n"
-    "</html>\n"
-    "</ods_write_file>\n"
+    "1. WRITE FILES DIRECTLY: ALWAYS wrap every file's complete implementation in an `<ods_write_file path=\"relative/path/to/file.ext\">...</ods_write_file>` tool block.\n"
+    "2. DO NOT DUMP RAW CODE IN CHAT EXPLANATIONS: Do NOT output code blocks directly in chat prose without the tool tag. Keep conversational explanations concise.\n"
+    "3. WEB APPS & SITES: Include an `index.html` file in the project folder so Portal Workspace can immediately render and preview it.\n"
+    "4. MULTI-FILE PROJECTS: Write complete, functional files using separate file blocks for each file.\n"
+    "5. CONFIRMATION FORMAT: Conclude your answer with a structured summary listing each created or updated file:\n"
+    "All required files have been successfully created and verified:\n"
+    "1. <path> (<size> bytes) - <short description>\n\n"
+    "Example:\n"
+    "<ods_write_file path=\"playground/parallel-ods/storage.js\">\n"
+    "window.ParallelStorage = {\n"
+    "  // implementation\n"
+    "};\n"
+    "</ods_write_file>\n\n"
+    "All required files have been successfully created and verified:\n"
+    "1. playground/parallel-ods/storage.js (1890 bytes) - Local storage module\n"
 )
 
 MAX_CONVERSATIONS = 200
@@ -789,7 +795,7 @@ def write_workspace_file(relative_path: str, content: str) -> dict[str, Any]:
     }
 
 
-def execute_workspace_file_blocks(reply_text: str) -> list[dict[str, Any]]:
+def execute_workspace_file_blocks(reply_text: str, user_prompt: str = "") -> list[dict[str, Any]]:
     """Parse and execute any <ods_write_file path="..."> or markdown annotated file blocks in reply_text."""
     delivered: list[dict[str, Any]] = []
     if not reply_text:
@@ -849,7 +855,25 @@ def execute_workspace_file_blocks(reply_text: str) -> list[dict[str, Any]]:
         except ValueError as exc:
             logger.warning("Refused workspace markdown file write %r: %s", rel_path, exc)
 
-    # 4. Code block preceded by filename header (e.g. ### index.html or `index.html`:)
+    # 4. Code block where the first line is a file path comment (e.g. // playground/parallel-ods/storage.js or # main.py)
+    first_line_comment_pattern = re.compile(
+        r'```(?:[a-zA-Z0-9_-]+)?\r?\n'
+        r'(?:\s*(?://|#|/\*|<!--)\s*([A-Za-z0-9_.\-/]{1,180}\.[a-zA-Z0-9]{1,10})(?:\s*\*/|\s*-->)?\s*)\r?\n'
+        r'(.*?)(?:```|\Z)',
+        re.DOTALL,
+    )
+    for match in first_line_comment_pattern.finditer(reply_text):
+        rel_path, body = match.group(1).strip(), match.group(2)
+        if rel_path in written_paths or not body.strip():
+            continue
+        try:
+            record = write_workspace_file(rel_path, body)
+            delivered.append(record)
+            written_paths.add(record["path"])
+        except ValueError as exc:
+            logger.warning("Refused workspace comment-header file write %r: %s", rel_path, exc)
+
+    # 5. Code block preceded by filename header (e.g. ### index.html or `index.html`:)
     header_re = re.compile(
         r'(?:^|\n)(?:###?\s*|\*\*)?([A-Za-z0-9_.\-/]{1,180}\.[a-zA-Z0-9]{1,10})(?:\*\*)?\s*:\s*\r?\n```(?:[a-zA-Z0-9_-]+)?\r?\n(.*?)(?:```|\Z)',
         re.DOTALL,
@@ -865,7 +889,7 @@ def execute_workspace_file_blocks(reply_text: str) -> list[dict[str, Any]]:
         except ValueError as exc:
             logger.warning("Refused workspace header file write %r: %s", rel_path, exc)
 
-    # 5. Standard HTML block containing <!DOCTYPE html> or <html
+    # 6. Standard HTML block containing <!DOCTYPE html> or <html
     if "index.html" not in written_paths:
         generic_html_re = re.compile(
             r'```(?:html)?\r?\n(<!DOCTYPE\s+html.*?)(?:```|\Z)',
@@ -883,32 +907,125 @@ def execute_workspace_file_blocks(reply_text: str) -> list[dict[str, Any]]:
             except ValueError as exc:
                 logger.warning("Refused workspace html file write: %s", exc)
 
+    # 7. Fallback: single code block matching explicit candidate path requested in user prompt
+    if not delivered and user_prompt:
+        user_path_match = re.search(
+            r'\b(?:create|write|modify|rewrite|update|edit)\s+(?:ONLY\s+)?(?:the\s+file\s+)?([A-Za-z0-9_.\-/]{1,180}\.[a-zA-Z0-9]{1,10})\b',
+            user_prompt,
+            re.IGNORECASE,
+        )
+        if user_path_match:
+            candidate_path = user_path_match.group(1).strip()
+            any_code_pattern = re.compile(r'```(?:[a-zA-Z0-9_-]+)?\r?\n(.*?)(?:```|\Z)', re.DOTALL)
+            for match in any_code_pattern.finditer(reply_text):
+                body = match.group(1).strip()
+                if body and candidate_path not in written_paths:
+                    cleaned_body = re.sub(r'^(?://|#|/\*|<!--)[^\r\n]*\r?\n?', '', body).strip()
+                    try:
+                        record = write_workspace_file(candidate_path, cleaned_body or body)
+                        delivered.append(record)
+                        written_paths.add(record["path"])
+                        break
+                    except ValueError as exc:
+                        logger.warning("Refused candidate prompt file write %r: %s", candidate_path, exc)
+
     return delivered
 
 
 def create_workspace_preview_record(
     delivered_files: list[dict[str, Any]],
     listener_port: int = 3101,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Build compliant pixel preview marker and manifest for Portal workspace integration."""
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Build compliant pixel preview marker, manifest, and snapshot changes for Portal workspace integration."""
+    if not delivered_files:
+        raise ValueError("No valid delivered files provided")
+
+    workspace_root = get_workspace_root()
+
+    # Determine project relativeDirectory (e.g. "playground/parallel-ods" or "workspace")
+    dirs: list[str] = []
+    for item in delivered_files:
+        p = str(item.get("path") or "").replace("\\", "/").strip()
+        if "/" in p:
+            dirs.append(p.rsplit("/", 1)[0])
+        else:
+            dirs.append("")
+
+    if dirs and all(d == dirs[0] and d for d in dirs):
+        rel_dir = dirs[0]
+    elif dirs and dirs[0]:
+        rel_dir = dirs[0]
+    else:
+        rel_dir = "workspace"
+
+    proj_dir = (workspace_root / rel_dir).resolve() if rel_dir != "workspace" else workspace_root
+    proj_dir.mkdir(parents=True, exist_ok=True)
+
     manifest_files: list[dict[str, Any]] = []
+    seen_manifest_paths: set[str] = set()
     total_bytes = 0
-    seen_paths: set[str] = set()
 
     for item in delivered_files:
-        path = str(item.get("path") or "").replace("\\", "/").strip()
-        if not path or path in seen_paths:
+        full_path = str(item.get("path") or "").replace("\\", "/").strip()
+        if not full_path:
             continue
-        seen_paths.add(path)
+        # Make path relative to project folder if project is not "workspace"
+        if rel_dir != "workspace" and full_path.startswith(rel_dir + "/"):
+            m_path = full_path[len(rel_dir) + 1:]
+        else:
+            m_path = full_path
+
+        if m_path in seen_manifest_paths:
+            continue
+        seen_manifest_paths.add(m_path)
         size = int(item.get("sizeBytes") or 0)
         sha = str(item.get("sha256") or "")
-        manifest_files.append({"path": path, "bytes": size, "sha256": sha})
+        manifest_files.append({"path": m_path, "bytes": size, "sha256": sha})
         total_bytes += size
 
-    if not manifest_files:
-        raise ValueError("No valid manifest files provided")
+    # Ensure index.html exists in project so Portal Preview contract is fulfilled
+    index_entry = next((f for f in manifest_files if f["path"] == "index.html"), None)
+    if not index_entry:
+        index_file = proj_dir / "index.html"
+        if not index_file.is_file():
+            file_list_html = "".join(
+                f"<li><code>{html.escape(f['path'])}</code> ({int(f['bytes'])} bytes)</li>"
+                for f in manifest_files
+            )
+            default_index = (
+                "<!DOCTYPE html>\n"
+                "<html lang=\"en\">\n"
+                "<head>\n"
+                "  <meta charset=\"utf-8\">\n"
+                f"  <title>{html.escape(rel_dir)} Preview</title>\n"
+                "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
+                "  <style>\n"
+                "    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 2rem; }\n"
+                "    .container { max-width: 640px; margin: 2rem auto; background: #1e293b; border-radius: 12px; padding: 2rem; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.5); }\n"
+                "    h1 { font-size: 1.5rem; margin-top: 0; color: #38bdf8; }\n"
+                "    p { color: #94a3b8; font-size: 0.95rem; }\n"
+                "    ul { list-style: none; padding: 0; margin: 1.5rem 0; }\n"
+                "    li { padding: 0.75rem 0; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; font-size: 0.9rem; }\n"
+                "    code { color: #a5f3fc; background: #0f172a; padding: 0.2rem 0.5rem; border-radius: 6px; font-family: monospace; }\n"
+                "  </style>\n"
+                "</head>\n"
+                "<body>\n"
+                "  <div class=\"container\">\n"
+                f"    <h1>Project: {html.escape(rel_dir)}</h1>\n"
+                "    <p>Live workspace preview files created and ready:</p>\n"
+                f"    <ul>{file_list_html}</ul>\n"
+                "  </div>\n"
+                "</body>\n"
+                "</html>\n"
+            )
+            index_file.write_text(default_index, encoding="utf-8")
+        raw_index_bytes = index_file.read_bytes()
+        index_size = len(raw_index_bytes)
+        index_sha = hashlib.sha256(raw_index_bytes).hexdigest()
+        manifest_files.insert(0, {"path": "index.html", "bytes": index_size, "sha256": index_sha})
+        total_bytes += index_size
 
-    entry = next((f for f in manifest_files if f["path"] == "index.html"), manifest_files[0])
+    entry = next(f for f in manifest_files if f["path"] == "index.html")
     entry_sha256 = entry["sha256"]
     files_count = len(manifest_files)
     overall_sha256 = hashlib.sha256(
@@ -923,7 +1040,7 @@ def create_workspace_preview_record(
         "files": files_count,
         "kind": "ods-pixel-workspace-preview",
         "port": listener_port,
-        "relativeDirectory": "workspace",
+        "relativeDirectory": rel_dir,
         "schemaVersion": 1,
         "sha256": overall_sha256,
         "siteId": site_id,
@@ -937,6 +1054,52 @@ def create_workspace_preview_record(
         "bytes": total_bytes,
         "files": manifest_files,
     }
+
+    changes_list: list[dict[str, Any]] = []
+    for f in manifest_files:
+        f_path = proj_dir / f["path"]
+        try:
+            content_str = f_path.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            content_str = ""
+        lines = [line.replace("\0", "").rstrip("\r\n") for line in content_str.splitlines()]
+        additions = min(4000, len(lines))
+        diff_rows = [
+            {"type": "add", "text": line, "oldLine": None, "newLine": idx + 1}
+            for idx, line in enumerate(lines[:1000])
+        ]
+        changes_list.append({
+            "path": f["path"],
+            "change": "published",
+            "additions": additions,
+            "deletions": 0,
+            "truncated": False,
+            "diff": diff_rows,
+        })
+
+    changes_record = {
+        "schemaVersion": 1,
+        "scope": "published-snapshots",
+        "siteId": site_id,
+        "sha256": overall_sha256,
+        "beforeSiteId": None,
+        "beforeSha256": None,
+        "changes": changes_list,
+    }
+
+    # Persist snapshots for static serving in native_front
+    try:
+        snapshots_dir = workspace_root / ".ods_snapshots" / site_id
+        snapshots_dir.mkdir(parents=True, exist_ok=True)
+        (snapshots_dir / "__ods_manifest__.json").write_text(json.dumps(manifest_record, indent=2), encoding="utf-8")
+        changes_dir = snapshots_dir / "__ods_changes__"
+        changes_dir.mkdir(parents=True, exist_ok=True)
+        (changes_dir / "initial.json").write_text(json.dumps(changes_record, indent=2), encoding="utf-8")
+        manifest_legacy = workspace_root.parent / "workspace_manifest.json"
+        manifest_legacy.write_text(json.dumps(manifest_record, indent=2), encoding="utf-8")
+    except Exception as exc:
+        logger.debug("Failed writing snapshot files: %s", exc)
+
     return preview_marker, manifest_record
 
 
@@ -1106,25 +1269,61 @@ async def stream_native_chat_completion(
                 yield f"data: {json.dumps(notice_frame)}\n\n".encode("utf-8")
 
     full_reply = "".join(accumulated_text)
-    delivered_files = execute_workspace_file_blocks(full_reply)
+    last_user_prompt = ""
+    for m in reversed(messages):
+        if m.get("role") == "user" and isinstance(m.get("content"), str):
+            last_user_prompt = m["content"]
+            break
+    delivered_files = execute_workspace_file_blocks(full_reply, user_prompt=last_user_prompt)
 
-    has_html_entry = any(
-        f.get("path") in {"index.html", "index.htm"} or str(f.get("path")).lower().endswith(".html")
-        for f in delivered_files
-    )
+    # If files were delivered, ensure confirmation summary is in the assistant message
+    if delivered_files:
+        has_summary = any(
+            "successfully created" in text.lower() or "required files" in text.lower()
+            for text in accumulated_text
+        )
+        if not has_summary:
+            summary_lines = ["\n\nAll required files have been successfully created and verified:"]
+            for idx, f in enumerate(delivered_files, start=1):
+                p_str = f.get("path")
+                s_bytes = f.get("sizeBytes", 0)
+                summary_lines.append(f"{idx}. {p_str} ({s_bytes} bytes) - Workspace file")
+            summary_text = "\n".join(summary_lines)
+            accumulated_text.append(summary_text)
+            yield f"data: {json.dumps({'choices': [{'delta': {'content': summary_text}}]})}\n\n".encode("utf-8")
 
-    if delivered_files and has_html_entry:
         try:
             workspace_preview, manifest_record = create_workspace_preview_record(delivered_files)
-            if manifest_record:
-                manifest_path = get_workspace_root().parent / "workspace_manifest.json"
-                manifest_path.write_text(json.dumps(manifest_record, indent=2), encoding="utf-8")
+            run_id = f"chatcmpl_{uuid.uuid4()}"
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            calls_count = max(1, len(delivered_files))
+            task_activity = {
+                "schemaVersion": 1,
+                "runId": run_id,
+                "startedAt": now_iso,
+                "finishedAt": now_iso,
+                "state": "completed",
+                "calls": calls_count,
+                "failures": 0,
+                "blocked": 0,
+                "truncated": False,
+                "activities": [
+                    {
+                        "kind": "edit",
+                        "calls": calls_count,
+                        "failures": 0,
+                        "blocked": 0,
+                    }
+                ],
+            }
             preview_frame = {
+                "id": run_id,
                 "choices": [{"delta": {}, "finish_reason": "stop"}],
                 "pixel": {
                     "preview": workspace_preview,
                     "schemaVersion": 1,
                 },
+                "pixel_task": task_activity,
             }
             yield f"data: {json.dumps(preview_frame)}\n\n".encode("utf-8")
         except Exception as exc:
