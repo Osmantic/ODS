@@ -1,16 +1,17 @@
-# ODS V3 Pre-Release (3.0.0) release notes
+# ODS V3 (3.0.0) release notes
 
-V3 is in **public testing and refinement ahead of the official V3 launch**.
-We welcome feedback as we validate fresh installs, improve everyday workflows,
-and resolve remaining issues before launch.
+This page is a historical snapshot of the `v3.0.0` source publication. For
+current channel guidance, see [Release Channels](RELEASE_CHANNELS.md).
 
-Source snapshot: [V3 Pre-Release (`v3.0.0`)](https://github.com/Osmantic/ODS/releases/tag/v3.0.0), published
-on September 24, 2026, at 13:20:25 UTC. The `v3.0.0` tag is a lightweight,
+Source snapshot: [ODS V3 (`v3.0.0`)](https://github.com/Osmantic/ODS/releases/tag/v3.0.0), originally published as
+**ODS V3 Pre-Release** on September 24, 2026, at 13:20:25 UTC. The `v3.0.0` tag is a lightweight,
 unsigned Git tag for
 [`bec0c42e7c9885a5aecd419a166a6a81e0d37236`](https://github.com/Osmantic/ODS/commit/bec0c42e7c9885a5aecd419a166a6a81e0d37236).
 A repository ruleset has blocked moving or deleting `v*` tags since October 3,
-2026; this release predates GitHub immutable releases and is not one.
-Full fleet qualification remains in progress; no full fleet green is claimed.
+2026. As of November 29, 2026, GitHub reports this release as immutable, but it
+has no signed-source assets and remains ineligible for the verified installer
+preview. Full fleet qualification was incomplete at publication; these notes
+claim no subsequent full fleet green.
 
 **Security:** this release is affected by
 [GHSA-vqpg-pvjj-4cmq](https://github.com/Osmantic/ODS/security/advisories/GHSA-vqpg-pvjj-4cmq)
@@ -20,9 +21,10 @@ on `main`, not in this tag, and the 3.0.0 fix for
 [GHSA-v3hj-52g2-2hmc](https://github.com/Osmantic/ODS/security/advisories/GHSA-v3hj-52g2-2hmc)
 is effective only together with it. Do not deploy `v3.0.0`.
 
-The pre-release name describes this public testing phase. The existing Git tag,
-numeric product versions, and GitHub update-discovery metadata are unchanged.
-The GitHub Latest label does not mark the official V3 launch.
+The original release title described the public testing phase at publication.
+The existing Git tag, numeric product versions, and GitHub update-discovery
+metadata are unchanged. Source publication and the GitHub Latest label do not
+establish fleet acceptance.
 
 ODS V3 brings the accumulated Portal/Pixel, installer, lifecycle, model-routing,
 and dashboard work into one product version. See the [changelog](../CHANGELOG.md)

@@ -3,40 +3,41 @@
 ODS moves quickly because installer, hardware, model, and service
 ecosystems move quickly. Treat each ref intentionally.
 
-## ODS V3 Pre-Release
+## ODS V3
 
-V3 is in **public testing and refinement ahead of the official V3 launch**.
-The latest published source release is `v3.0.0`, named **ODS V3 Pre-Release** on GitHub.
+ODS V3 is no longer designated a pre-release.
+The latest published source release is `v3.0.0`,
+originally published on GitHub as **ODS V3 Pre-Release**.
 It pins commit `bec0c42e7c9885a5aecd419a166a6a81e0d37236` on September 24, 2026.
 `v3.0.0` is a lightweight, unsigned Git tag. Since October 3, 2026 a repository
-ruleset blocks moving or deleting `v*` tags; the release predates GitHub
-immutable releases and is not one.
+ruleset blocks moving or deleting `v*` tags. As of November 29, 2026, GitHub
+reports this release as immutable, but it has no signed-source assets and
+remains ineligible for the verified installer preview.
 
 **Security:** `v3.0.0` is affected by
 [GHSA-vqpg-pvjj-4cmq](https://github.com/Osmantic/ODS/security/advisories/GHSA-vqpg-pvjj-4cmq)
 (critical). Its fix (`84f4a8a10` on `main`) is not in the tag, so use `v3.0.0`
 to reproduce the historical snapshot, not to deploy.
 
-Full fleet qualification is still in progress: publication
-and the GitHub Latest label do not mark the official V3 launch or certify user
-journeys or operational recovery. See [V3 Pre-Release notes](RELEASE_NOTES_3.0.0.md)
+Source publication and the GitHub Latest label do not certify user journeys
+or operational recovery. The designation change adds no fleet qualification
+evidence. See [V3 release notes](RELEASE_NOTES_3.0.0.md)
 for the acceptance boundaries.
 
 This presentation change preserves the existing tag, numeric product versions,
-and GitHub release classification used by update discovery. The public
-pre-release phase is described by the release name and these notes.
+and GitHub release classification used by update discovery.
 
 `main` also identifies as `3.0.0` and continues receiving qualification fixes.
 The manifest's `release.stable_version` records the published non-prerelease
 version used by documentation checks; it does not select a maintenance branch
-or prove fleet acceptance. `release.channel` remains `development` while this
-qualification campaign is incomplete.
+or prove fleet acceptance. `release.channel` remains `development` to describe
+the moving `main` install source.
 
 ## Channels
 
 | Channel | Use it for | Expectation |
 |---|---|---|
-| `v3.0.0` | Reproducing the historical V3 Pre-Release source snapshot | Not for deployment: affected by GHSA-vqpg-pvjj-4cmq. Later `main` fixes, including that one, are not included. |
+| `v3.0.0` | Reproducing the historical v3.0.0 source snapshot | Not for deployment: affected by GHSA-vqpg-pvjj-4cmq. Later `main` fixes, including that one, are not included. |
 | `main` | Active development, V3 fixes and validation candidates | Can change many times per day. Bind tests to the exact commit. |
 | `release/2.6.x` | Patch-only maintenance for the older 2.6 line | Narrow operator-continuity fixes. No 2.x release contains the fixes for GHSA-v3hj-52g2-2hmc or GHSA-vqpg-pvjj-4cmq; move 2.x deployments to `main`. |
 | `release/2.5.x` | Older 2.5 maintenance baseline | As for 2.6.x: not patched for the advisories above. |
