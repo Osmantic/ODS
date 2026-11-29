@@ -1,12 +1,12 @@
-# ODS V3 Pre-Release
+# ODS V3
 
 > **Release channel:** the install commands on this page fetch development `main`, which is not signed. A signed-source path is staged in [Verified Install Preview](docs/VERIFIED_INSTALL_PREVIEW.md); it is not active until the first eligible immutable release is published, and historical `v3.0.0` is not eligible.
 
 **Osmantic Deployment System**
 
-**Public testing and refinement ahead of the official V3 launch.**
 Try it, share feedback, and help us improve the experience. See the
-[V3 Pre-Release notes](docs/RELEASE_NOTES_3.0.0.md) for current qualification status.
+[V3 release notes](docs/RELEASE_NOTES_3.0.0.md) for the historical snapshot and
+[Release Channels](docs/RELEASE_CHANNELS.md) for current channel guidance.
 
 [![License: Apache 2.0 + Pixel ODS-only](https://img.shields.io/badge/License-Apache%202.0%20%2B%20Pixel%20ODS--only-blue.svg)](LICENSING.md)
 [![Docker](https://img.shields.io/badge/Docker-Required-2496ED?logo=docker)](https://docs.docker.com/get-docker/)

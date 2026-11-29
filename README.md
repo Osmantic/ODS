@@ -1,10 +1,8 @@
 <div align="center">
 
-# ODS V3 Pre-Release
+# ODS V3
 
 **Osmantic Deployment System**
-
-**Public testing and refinement ahead of the official V3 launch.**
 
 <p align="center">
   <a href="https://osmantic.com" target="_blank" rel="noopener noreferrer">
@@ -19,7 +17,7 @@ It should feel that way for everyone.
 
 [![License: Apache 2.0 + Pixel ODS-only](https://img.shields.io/badge/License-Apache%202.0%20%2B%20Pixel%20ODS--only-blue.svg)](ods/LICENSING.md)
 [![GitHub Stars](https://img.shields.io/github/stars/Osmantic/ODS)](https://github.com/Osmantic/ODS/stargazers)
-[![ODS V3 Pre-Release](https://img.shields.io/badge/ODS-V3%20Pre--Release-orange)](ods/docs/RELEASE_NOTES_3.0.0.md)
+[![ODS V3](https://img.shields.io/badge/ODS-V3-blue)](ods/docs/RELEASE_CHANNELS.md)
 [![Release](https://img.shields.io/badge/release-v3.0.0-blue)](https://github.com/Osmantic/ODS/releases/tag/v3.0.0)
 
 [![Watch the demo](https://img.shields.io/badge/Demo-Watch%20on%20YouTube-red?logo=youtube)](https://youtu.be/nO8xFNHX-HA)
@@ -38,7 +36,7 @@ ODS installs and wires together everything you need to run AI locally, so you do
 
 No cloud required. No subscriptions required. Inference, chat history and your files stay on your machine, and ODS collects no telemetry. By default it goes online only to download models and container images, to check GitHub for ODS releases, and to run web searches the Portal agent makes for you; [the FAQ](ods/FAQ.md#is-my-data-private) explains each one and how to turn it off. Cloud and hybrid API modes are optional when you want them.
 
-> **Status: V3 pre-release.** The installers below install the current `main`
+> **Install source.** The installers below install the current `main`
 > branch, which receives fixes continuously and is not a signed release; the
 > [verified installer preview](ods/docs/VERIFIED_INSTALL_PREVIEW.md) stays
 > separate until a signed release passes end-to-end testing.
