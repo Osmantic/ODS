@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
 import sys
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import httpx
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -19,12 +21,22 @@ import config
 import main
 import security
 from native_updater import (
+    UpdateTransactionBusyError,
     _extract_safe_zip,
     apply_staged_update,
     get_native_updater_state,
     reset_native_updater_state,
     stage_native_update,
 )
+
+
+def _make_minimal_pe_bytes(tag: bytes = b"ODS") -> bytes:
+    """Construct a structurally valid minimal Windows PE binary payload for update tests."""
+    buf = bytearray(0x80)
+    buf[0:2] = b"MZ"
+    buf[60:64] = (0x40).to_bytes(4, "little")
+    buf[0x40:0x44] = b"PE\x00\x00"
+    return bytes(buf) + tag
 
 
 def _make_zip_bytes(files: dict[str, bytes]) -> bytes:
@@ -83,9 +95,10 @@ def test_stage_and_apply_native_update_preserves_owner_env(tmp_path, monkeypatch
     app_dir.mkdir(parents=True)
     (app_dir / "ODS.exe").write_bytes(b"OLD_BINARY_V300")
 
+    pe_v310 = _make_minimal_pe_bytes(b"NEW_BINARY_V310")
     zip_bytes = _make_zip_bytes(
         {
-            "ODS.exe": b"NEW_BINARY_V310",
+            "ODS.exe": pe_v310,
             "dashboard/index.html": b"<html>v3.1.0</html>",
         }
     )
@@ -107,11 +120,11 @@ def test_stage_and_apply_native_update_preserves_owner_env(tmp_path, monkeypatch
 
     applied = apply_staged_update(
         app_dir,
-        verify_callback=lambda p: (p / "ODS.exe").read_bytes() == b"NEW_BINARY_V310",
+        verify_callback=lambda p: (p / "ODS.exe").read_bytes() == pe_v310,
     )
     assert applied["status"] == "applied"
     assert applied["currentVersion"] == "3.1.0"
-    assert (app_dir / "ODS.exe").read_bytes() == b"NEW_BINARY_V310"
+    assert (app_dir / "ODS.exe").read_bytes() == pe_v310
     assert (app_dir / "dashboard" / "index.html").read_text(encoding="utf-8") == "<html>v3.1.0</html>"
 
     # Verify owner .env preserved while ODS_VERSION advanced
@@ -160,7 +173,7 @@ def test_apply_rolls_back_automatically_on_verification_failure(tmp_path, monkey
     app_dir.mkdir(parents=True)
     (app_dir / "ODS.exe").write_bytes(b"WORKING_V300")
 
-    zip_bytes = _make_zip_bytes({"ODS.exe": b"BROKEN_V310"})
+    zip_bytes = _make_zip_bytes({"ODS.exe": _make_minimal_pe_bytes(b"BROKEN_V310")})
     sha256_hex = hashlib.sha256(zip_bytes).hexdigest()
 
     with patch("native_updater.httpx.AsyncClient", lambda **kw: _FakeAsyncClient(zip_bytes, **kw)):
@@ -195,7 +208,8 @@ def test_updater_router_endpoints(tmp_path, monkeypatch):
 
     (tmp_path / ".env").write_text("ODS_VERSION=3.0.0\n", encoding="utf-8")
 
-    zip_bytes = _make_zip_bytes({"ODS.exe": b"V320"})
+    pe_v320 = _make_minimal_pe_bytes(b"V320")
+    zip_bytes = _make_zip_bytes({"ODS.exe": pe_v320})
     sha256_hex = hashlib.sha256(zip_bytes).hexdigest()
 
     client = TestClient(main.app)
@@ -218,15 +232,16 @@ def test_updater_router_endpoints(tmp_path, monkeypatch):
     assert stage_resp.status_code == 200
     assert stage_resp.json()["status"] == "staged"
 
-    apply_resp = client.post(
-        "/api/update/native/apply",
-        headers=headers,
-        json={"appDir": "C:\\fake\\untrusted\\path"},
-    )
+    with patch("native_updater._default_launch_health_check", return_value=True):
+        apply_resp = client.post(
+            "/api/update/native/apply",
+            headers=headers,
+            json={"appDir": "C:\\fake\\untrusted\\path"},
+        )
     assert apply_resp.status_code == 200
     assert apply_resp.json()["status"] == "applied"
     # Destination derived from config.INSTALL_DIR, ignoring untrusted appDir
-    assert (app_dir / "ODS.exe").read_bytes() == b"V320"
+    assert (app_dir / "ODS.exe").read_bytes() == pe_v320
 
 
 def test_updater_routes_require_windows_desktop_profile(monkeypatch):
@@ -289,7 +304,7 @@ def test_updater_rejects_payload_missing_executable(tmp_path, monkeypatch):
     )
     # Fails with 409 because payload is missing ODS.exe
     assert apply_resp.status_code == 409
-    assert "missing required ODS.exe binary" in apply_resp.json()["detail"]
+    assert "missing or invalid ODS.exe binary" in apply_resp.json()["detail"]
 
     # Original executable is preserved!
     assert (app_dir / "ODS.exe").read_bytes() == b"ORIGINAL_EXE_V300"
@@ -386,7 +401,7 @@ def test_apply_staged_update_env_write_failure_preserves_owner_env_and_rolls_bac
     )
     env_path.write_text(initial_env_content, encoding="utf-8")
 
-    zip_bytes = _make_zip_bytes({"ODS.exe": b"NEW_BINARY_V310"})
+    zip_bytes = _make_zip_bytes({"ODS.exe": _make_minimal_pe_bytes(b"NEW_BINARY_V310")})
     sha256_hex = hashlib.sha256(zip_bytes).hexdigest()
 
     with patch("native_updater.httpx.AsyncClient", lambda **kw: _FakeAsyncClient(zip_bytes, **kw)):
@@ -418,3 +433,219 @@ def test_apply_staged_update_env_write_failure_preserves_owner_env_and_rolls_bac
     tmp_files = list(tmp_path.glob("*.tmp*"))
     assert not tmp_files
 
+
+def test_concurrent_stage_and_apply_while_staging_keep_transaction_consistent(tmp_path, monkeypatch):
+    """Overlapping stage or apply-while-staging requests are rejected with 409 without cross-contaminating 3.1.0 and 3.2.0."""
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "WINDOWS_DESKTOP_PROFILE", True)
+    reset_native_updater_state("3.0.0")
+
+    pe_310 = _make_minimal_pe_bytes(b"PAYLOAD_310")
+    zip_310 = _make_zip_bytes({"ODS.exe": pe_310})
+    sha_310 = hashlib.sha256(zip_310).hexdigest()
+
+    pe_320 = _make_minimal_pe_bytes(b"PAYLOAD_320")
+    zip_320 = _make_zip_bytes({"ODS.exe": pe_320})
+    sha_320 = hashlib.sha256(zip_320).hexdigest()
+
+    app_dir = tmp_path / "app" / "current"
+    app_dir.mkdir(parents=True)
+    (app_dir / "ODS.exe").write_bytes(_make_minimal_pe_bytes(b"V300"))
+    env_path = tmp_path / ".env"
+    env_path.write_text("ODS_VERSION=3.0.0\n", encoding="utf-8")
+
+    async def _run() -> dict:
+        started_310 = asyncio.Event()
+        release_310 = asyncio.Event()
+
+        class _ControlledStream:
+            def __init__(self, url: str):
+                self._url = url
+                self._payload = zip_310 if "3.1.0" in url else zip_320
+                self.status_code = 200
+                self.headers = {"content-length": str(len(self._payload))}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def aiter_bytes(self, chunk_size: int = 65536):
+                mid = max(1, len(self._payload) // 2)
+                yield self._payload[:mid]
+                if "3.1.0" in self._url:
+                    started_310.set()
+                    await release_310.wait()
+                yield self._payload[mid:]
+
+        class _ControlledClient:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            def stream(self, method: str, url: str):
+                return _ControlledStream(url)
+
+        _RealAsyncClient = httpx.AsyncClient
+        with patch("native_updater.httpx.AsyncClient", lambda **kw: _ControlledClient(**kw)):
+            task_310 = asyncio.create_task(
+                stage_native_update(
+                    target_version="3.1.0",
+                    download_url="https://releases.open-dev-society.org/ods-3.1.0.zip",
+                    expected_sha256=sha_310,
+                    current_version="3.0.0",
+                )
+            )
+            await started_310.wait()
+
+            # Overlapping 3.2.0 stage must be rejected while 3.1.0 is in flight
+            with pytest.raises(UpdateTransactionBusyError):
+                await stage_native_update(
+                    target_version="3.2.0",
+                    download_url="https://releases.open-dev-society.org/ods-3.2.0.zip",
+                    expected_sha256=sha_320,
+                    current_version="3.0.0",
+                )
+
+            # Applying while staging must also be rejected
+            with pytest.raises(UpdateTransactionBusyError):
+                apply_staged_update(app_dir)
+
+            # FastAPI routes also map overlapping stage/apply attempts to HTTP 409
+            headers = {"Authorization": f"Bearer {security.DASHBOARD_API_KEY}"}
+            async with _RealAsyncClient(
+                transport=httpx.ASGITransport(app=main.app),
+                base_url="http://testserver",
+            ) as async_client:
+                busy_stage = await async_client.post(
+                    "/api/update/native/stage",
+                    headers=headers,
+                    json={
+                        "targetVersion": "3.2.0",
+                        "downloadUrl": "https://releases.open-dev-society.org/ods-3.2.0.zip",
+                        "expectedSha256": sha_320,
+                    },
+                )
+                assert busy_stage.status_code == 409
+                busy_apply = await async_client.post(
+                    "/api/update/native/apply",
+                    headers=headers,
+                    json={},
+                )
+                assert busy_apply.status_code == 409
+
+            release_310.set()
+            return await task_310
+
+    staged = asyncio.run(_run())
+    assert staged["status"] == "staged"
+    assert staged["targetVersion"] == "3.1.0"
+    assert staged["expectedSha256"] == sha_310
+    staged_dir = Path(staged["stagedDir"])
+    assert staged_dir.name == "3.1.0"
+    assert (staged_dir / "ODS.exe").read_bytes() == pe_310
+    version_meta = json.loads((staged_dir / ".version").read_text(encoding="utf-8"))
+    assert version_meta["version"] == "3.1.0"
+    assert version_meta["sha256"] == sha_310
+
+    with patch("native_updater._default_launch_health_check", return_value=True):
+        applied = apply_staged_update(app_dir)
+    assert applied["status"] == "applied"
+    assert applied["currentVersion"] == "3.1.0"
+    assert (app_dir / "ODS.exe").read_bytes() == pe_310
+    assert "ODS_VERSION=3.1.0" in env_path.read_text(encoding="utf-8")
+
+
+def test_apply_rejects_plain_text_ods_exe_and_preserves_prior_app_and_env(tmp_path, monkeypatch):
+    """A plain-text file disguised as ODS.exe fails PE validation in production apply, keeping prior app and .env."""
+    app_dir = tmp_path / "app" / "current"
+    app_dir.mkdir(parents=True)
+    original_exe = _make_minimal_pe_bytes(b"ORIGINAL_EXE_V300")
+    (app_dir / "ODS.exe").write_bytes(original_exe)
+
+    env_path = tmp_path / ".env"
+    original_env = "ODS_VERSION=3.0.0\nDASHBOARD_PASSWORD=secret-owner-pass\n"
+    env_path.write_text(original_env, encoding="utf-8")
+
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "INSTALL_DIR", str(app_dir))
+    monkeypatch.setattr(config, "WINDOWS_DESKTOP_PROFILE", True)
+    reset_native_updater_state("3.0.0")
+
+    fake_text_zip = _make_zip_bytes({"ODS.exe": b"This is plain text pretending to be ODS.exe"})
+    sha256_hex = hashlib.sha256(fake_text_zip).hexdigest()
+
+    client = TestClient(main.app)
+    headers = {"Authorization": f"Bearer {security.DASHBOARD_API_KEY}"}
+
+    with patch("native_updater.httpx.AsyncClient", lambda **kw: _FakeAsyncClient(fake_text_zip, **kw)):
+        stage_resp = client.post(
+            "/api/update/native/stage",
+            headers=headers,
+            json={
+                "targetVersion": "3.2.0",
+                "downloadUrl": "https://releases.open-dev-society.org/ods-3.2.0.zip",
+                "expectedSha256": sha256_hex,
+            },
+        )
+    assert stage_resp.status_code == 200
+
+    apply_resp = client.post("/api/update/native/apply", headers=headers, json={})
+    assert apply_resp.status_code == 409
+    assert "missing or invalid ODS.exe binary" in apply_resp.json()["detail"]
+    assert (app_dir / "ODS.exe").read_bytes() == original_exe
+    assert env_path.read_text(encoding="utf-8") == original_env
+
+
+def test_apply_rolls_back_on_failed_runtime_health_check_and_preserves_env(tmp_path, monkeypatch):
+    """Production apply runs runtime launch health check and rolls back binary + .env if launch fails."""
+    app_dir = tmp_path / "app" / "current"
+    app_dir.mkdir(parents=True)
+    original_exe = _make_minimal_pe_bytes(b"ORIGINAL_EXE_V300")
+    (app_dir / "ODS.exe").write_bytes(original_exe)
+
+    env_path = tmp_path / ".env"
+    original_env = "ODS_VERSION=3.0.0\nDASHBOARD_PASSWORD=secret-owner-pass\n"
+    env_path.write_text(original_env, encoding="utf-8")
+
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "INSTALL_DIR", str(app_dir))
+    monkeypatch.setattr(config, "WINDOWS_DESKTOP_PROFILE", True)
+    reset_native_updater_state("3.0.0")
+
+    valid_pe_zip = _make_zip_bytes({"ODS.exe": _make_minimal_pe_bytes(b"BROKEN_LAUNCH_V320")})
+    sha256_hex = hashlib.sha256(valid_pe_zip).hexdigest()
+
+    client = TestClient(main.app)
+    headers = {"Authorization": f"Bearer {security.DASHBOARD_API_KEY}"}
+
+    with patch("native_updater.httpx.AsyncClient", lambda **kw: _FakeAsyncClient(valid_pe_zip, **kw)):
+        stage_resp = client.post(
+            "/api/update/native/stage",
+            headers=headers,
+            json={
+                "targetVersion": "3.2.0",
+                "downloadUrl": "https://releases.open-dev-society.org/ods-3.2.0.zip",
+                "expectedSha256": sha256_hex,
+            },
+        )
+    assert stage_resp.status_code == 200
+
+    class _FailedProc:
+        returncode = 1
+
+    with patch("native_updater.subprocess.run", return_value=_FailedProc()) as mock_run:
+        apply_resp = client.post("/api/update/native/apply", headers=headers, json={})
+
+    assert mock_run.called
+    assert apply_resp.status_code == 409
+    assert "automatically rolled back" in apply_resp.json()["detail"]
+    assert get_native_updater_state()["status"] == "rolled_back"
+    assert (app_dir / "ODS.exe").read_bytes() == original_exe
+    assert env_path.read_text(encoding="utf-8") == original_env

@@ -15,6 +15,8 @@ import logging
 import os
 import re
 import shutil
+import subprocess
+import threading
 import time
 import zipfile
 from dataclasses import dataclass, field
@@ -29,6 +31,11 @@ logger = logging.getLogger(__name__)
 
 MAX_UPDATE_ARCHIVE_BYTES = 512 * 1024 * 1024  # 512 MiB ceiling
 MAX_UPDATE_ENTRIES = 8192
+DEFAULT_HEALTH_CHECK_TIMEOUT_SECONDS = 10.0
+
+
+class UpdateTransactionBusyError(RuntimeError):
+    """Raised when an update stage/apply request overlaps an active transaction."""
 
 
 @dataclass
@@ -68,6 +75,8 @@ class NativeUpdaterState:
 
 
 _updater_state = NativeUpdaterState()
+_updater_lock = threading.Lock()
+_active_operation: str | None = None
 
 
 def get_updates_root() -> Path:
@@ -79,14 +88,17 @@ def get_updates_root() -> Path:
 
 
 def get_native_updater_state(current_version: str | None = None) -> dict[str, Any]:
-    if current_version:
-        _updater_state.current_version = current_version
-    return _updater_state.to_dict()
+    with _updater_lock:
+        if current_version:
+            _updater_state.current_version = current_version
+        return _updater_state.to_dict()
 
 
 def reset_native_updater_state(current_version: str = "3.0.0") -> None:
-    global _updater_state
-    _updater_state = NativeUpdaterState(current_version=current_version)
+    global _updater_state, _active_operation
+    with _updater_lock:
+        _updater_state = NativeUpdaterState(current_version=current_version)
+        _active_operation = None
 
 
 def _extract_safe_zip(zip_bytes_or_path: bytes | Path, destination: Path) -> int:
@@ -189,7 +201,13 @@ async def stage_native_update(
     changelog_url: str | None = None,
     release_notes: str | None = None,
 ) -> dict[str, Any]:
-    """Download, verify SHA-256, and extract an update package into staging."""
+    """Download, verify SHA-256, and extract an update package into staging.
+
+    Serialized so overlapping stage/apply requests cannot mix version metadata,
+    digests, or staged directories across awaits.
+    """
+    global _active_operation
+
     updates_root = get_updates_root()
     clean_version, staged_dir, archive_path = _validate_target_version(target_version, updates_root)
 
@@ -199,24 +217,33 @@ async def stage_native_update(
     if not download_url.startswith("https://"):
         raise ValueError("Update download_url must use https://")
 
-    _updater_state.current_version = current_version
-    _updater_state.target_version = clean_version
-    _updater_state.download_url = download_url
-    _updater_state.expected_sha256 = norm_sha
-    _updater_state.changelog_url = changelog_url
-    _updater_state.release_notes = release_notes
-    _updater_state.status = "downloading"
-    _updater_state.progress_percent = 5
-    _updater_state.bytes_downloaded = 0
-    _updater_state.total_bytes = 0
-    _updater_state.error = None
-    _updater_state.updated_at = time.time()
+    with _updater_lock:
+        if _active_operation is not None:
+            raise UpdateTransactionBusyError(
+                f"Cannot stage update while another {_active_operation} operation is in progress"
+            )
+        _active_operation = "staging"
+        _updater_state.current_version = current_version
+        _updater_state.target_version = clean_version
+        _updater_state.download_url = download_url
+        _updater_state.expected_sha256 = norm_sha
+        _updater_state.changelog_url = changelog_url
+        _updater_state.release_notes = release_notes
+        _updater_state.staged_dir = None
+        _updater_state.status = "downloading"
+        _updater_state.progress_percent = 5
+        _updater_state.bytes_downloaded = 0
+        _updater_state.total_bytes = 0
+        _updater_state.error = None
+        _updater_state.updated_at = time.time()
 
     downloads_dir = archive_path.parent
     staged_parent = staged_dir.parent
     downloads_dir.mkdir(parents=True, exist_ok=True)
     staged_parent.mkdir(parents=True, exist_ok=True)
 
+    bytes_downloaded = 0
+    total_bytes = 0
     hasher = hashlib.sha256()
     try:
         timeout = httpx.Timeout(connect=10.0, read=120.0, write=15.0, pool=10.0)
@@ -224,21 +251,28 @@ async def stage_native_update(
             async with client.stream("GET", download_url) as resp:
                 if resp.status_code != 200:
                     raise RuntimeError(f"Update download failed with HTTP {resp.status_code}")
-                total = int(resp.headers.get("content-length") or 0)
-                _updater_state.total_bytes = total
+                total_bytes = int(resp.headers.get("content-length") or 0)
+                with _updater_lock:
+                    _updater_state.total_bytes = total_bytes
+                    _updater_state.updated_at = time.time()
                 with open(archive_path, "wb") as f:
                     async for chunk in resp.aiter_bytes(chunk_size=65536):
                         if not chunk:
                             continue
                         f.write(chunk)
                         hasher.update(chunk)
-                        _updater_state.bytes_downloaded += len(chunk)
-                        if _updater_state.bytes_downloaded > MAX_UPDATE_ARCHIVE_BYTES:
+                        bytes_downloaded += len(chunk)
+                        if bytes_downloaded > MAX_UPDATE_ARCHIVE_BYTES:
                             raise ValueError("Downloaded update archive exceeds size limit")
-                        if total > 0:
-                            pct = min(90, max(5, int((_updater_state.bytes_downloaded * 85) / total) + 5))
+                        pct = (
+                            min(90, max(5, int((bytes_downloaded * 85) / total_bytes) + 5))
+                            if total_bytes > 0
+                            else 5
+                        )
+                        with _updater_lock:
+                            _updater_state.bytes_downloaded = bytes_downloaded
                             _updater_state.progress_percent = pct
-                        _updater_state.updated_at = time.time()
+                            _updater_state.updated_at = time.time()
 
         actual_sha = hasher.hexdigest().lower()
         if actual_sha != norm_sha:
@@ -251,11 +285,11 @@ async def stage_native_update(
             shutil.rmtree(staged_dir)
         _extract_safe_zip(archive_path, staged_dir)
 
-        # Write version stamp inside staged directory
+        # Write version stamp using operation-local metadata before atomic publish
         (staged_dir / ".version").write_text(
             json.dumps(
                 {
-                    "version": _updater_state.target_version,
+                    "version": clean_version,
                     "sha256": actual_sha,
                     "stagedAt": int(time.time() * 1000),
                 }
@@ -263,23 +297,120 @@ async def stage_native_update(
             encoding="utf-8",
         )
 
-        _updater_state.staged_dir = str(staged_dir)
-        _updater_state.status = "staged"
-        _updater_state.progress_percent = 100
-        _updater_state.updated_at = time.time()
-        return _updater_state.to_dict()
+        with _updater_lock:
+            _updater_state.current_version = current_version
+            _updater_state.target_version = clean_version
+            _updater_state.download_url = download_url
+            _updater_state.expected_sha256 = norm_sha
+            _updater_state.changelog_url = changelog_url
+            _updater_state.release_notes = release_notes
+            _updater_state.bytes_downloaded = bytes_downloaded
+            _updater_state.total_bytes = total_bytes
+            _updater_state.staged_dir = str(staged_dir)
+            _updater_state.status = "staged"
+            _updater_state.progress_percent = 100
+            _updater_state.error = None
+            _updater_state.updated_at = time.time()
+            return _updater_state.to_dict()
     except Exception as exc:
-        _updater_state.status = "failed"
-        _updater_state.error = str(exc)
-        _updater_state.updated_at = time.time()
+        with _updater_lock:
+            _updater_state.staged_dir = None
+            _updater_state.status = "failed"
+            _updater_state.error = str(exc)
+            _updater_state.updated_at = time.time()
         raise
+    finally:
+        with _updater_lock:
+            if _active_operation == "staging":
+                _active_operation = None
+
+
+def find_update_executable(directory: Path) -> Path | None:
+    """Locate ODS.exe inside an extracted or installed application directory."""
+    if not directory.is_dir():
+        return None
+    for candidate in (directory / "ODS.exe", directory / "bin" / "ODS.exe"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def is_valid_pe_executable(exe_path: Path) -> bool:
+    """Verify that exe_path is a Windows PE executable (MZ header + PE signature)."""
+    try:
+        if not exe_path.is_file():
+            return False
+        data = exe_path.read_bytes()
+    except OSError:
+        return False
+
+    if len(data) < 64 or data[:2] != b"MZ":
+        return False
+
+    e_lfanew = int.from_bytes(data[60:64], "little")
+    if e_lfanew < 64 or e_lfanew + 4 > len(data):
+        return False
+    return data[e_lfanew : e_lfanew + 4] == b"PE\x00\x00"
 
 
 def validate_update_payload(directory: Path) -> bool:
-    """Validate that the update directory contains required ODS desktop binaries."""
-    if not directory.is_dir():
+    """Validate that directory contains a real PE ODS.exe binary."""
+    exe_path = find_update_executable(directory)
+    if exe_path is None:
         return False
-    return (directory / "ODS.exe").is_file() or (directory / "bin" / "ODS.exe").is_file()
+    return is_valid_pe_executable(exe_path)
+
+
+def _default_launch_health_check(exe_path: Path, timeout_seconds: float) -> bool:
+    """Run a bounded launch self-check (`ODS.exe --version`) to prove the binary executes."""
+    try:
+        proc = subprocess.run(
+            [str(exe_path), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.error("Executable launch health check failed for %s: %s", exe_path, exc)
+        return False
+
+
+def verify_installed_runtime_health(
+    target_dir: Path,
+    *,
+    timeout_seconds: float = DEFAULT_HEALTH_CHECK_TIMEOUT_SECONDS,
+    launcher: Callable[[Path, float], bool] | None = None,
+    health_probe: Callable[[Path], bool] | None = None,
+) -> bool:
+    """Verify binary PE validity, version stamp, and bounded runtime health before commit."""
+    exe_path = find_update_executable(target_dir)
+    if exe_path is None or not is_valid_pe_executable(exe_path):
+        logger.error("Post-update verification failed: missing or invalid PE binary in %s", target_dir)
+        return False
+
+    version_file = target_dir / ".version"
+    if version_file.is_file():
+        try:
+            data = json.loads(version_file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not str(data.get("version") or "").strip():
+                logger.error("Post-update verification failed: invalid .version metadata in %s", target_dir)
+                return False
+        except (OSError, ValueError, TypeError) as exc:
+            logger.error("Post-update verification failed reading %s: %s", version_file, exc)
+            return False
+
+    run_check = launcher or _default_launch_health_check
+    if not run_check(exe_path, timeout_seconds):
+        logger.error("Post-update verification failed: runtime launch check failed for %s", exe_path)
+        return False
+
+    if health_probe is not None and not health_probe(target_dir):
+        logger.error("Post-update verification failed: runtime health probe failed for %s", target_dir)
+        return False
+
+    return True
 
 
 def _update_env_version_transactional(env_path: Path, target_version: str | None) -> None:
@@ -330,54 +461,89 @@ def apply_staged_update(
     verify_callback: Callable[[Path], bool] | None = None,
 ) -> dict[str, Any]:
     """Atomically swap the staged update into app_dir with automatic rollback on failure."""
-    if _updater_state.status != "staged" or not _updater_state.staged_dir:
-        raise RuntimeError("No verified staged update is ready to apply")
+    global _active_operation
 
-    staged_dir = Path(_updater_state.staged_dir)
-    if not staged_dir.is_dir():
-        raise RuntimeError(f"Staged update directory does not exist: {staged_dir}")
+    with _updater_lock:
+        if _active_operation is not None:
+            raise UpdateTransactionBusyError(
+                f"Cannot apply update while another {_active_operation} operation is in progress"
+            )
+        if _updater_state.status != "staged" or not _updater_state.staged_dir:
+            raise RuntimeError("No verified staged update is ready to apply")
 
-    # Validate application payload before touching active directory
-    if not validate_update_payload(staged_dir):
-        _updater_state.status = "failed"
-        _updater_state.error = "Update payload validation failed: missing required ODS.exe binary"
+        staged_dir = Path(_updater_state.staged_dir)
+        snap_target_version = _updater_state.target_version
+        snap_expected_sha256 = _updater_state.expected_sha256
+        snap_current_version = _updater_state.current_version
+        _active_operation = "applying"
+        _updater_state.status = "applying"
         _updater_state.updated_at = time.time()
-        raise RuntimeError(_updater_state.error)
-
-    _updater_state.status = "applying"
-    _updater_state.updated_at = time.time()
-
-    app_dir = app_dir.resolve()
-    app_dir.parent.mkdir(parents=True, exist_ok=True)
-    backup_dir = get_updates_root() / f"backup-{_updater_state.current_version}-{int(time.time() * 1000)}"
-
-    had_existing = app_dir.exists()
-    if had_existing:
-        shutil.move(str(app_dir), str(backup_dir))
-        _updater_state.backup_dir = str(backup_dir)
 
     try:
-        shutil.copytree(str(staged_dir), str(app_dir))
-        if verify_callback is not None and not verify_callback(app_dir):
-            raise RuntimeError("Post-update health verification failed")
+        if not staged_dir.is_dir():
+            raise RuntimeError(f"Staged update directory does not exist: {staged_dir}")
 
-        # Update ODS_VERSION in DATA_DIR/.env while preserving all owner settings
-        if config.DATA_DIR:
-            env_path = (Path(config.DATA_DIR) / ".env").resolve()
-            if env_path.is_file():
-                _update_env_version_transactional(env_path, _updater_state.target_version)
+        version_file = staged_dir / ".version"
+        if version_file.is_file():
+            try:
+                manifest = json.loads(version_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError) as exc:
+                raise RuntimeError(f"Unreadable staged version manifest: {exc}") from exc
+            if (
+                manifest.get("version") != snap_target_version
+                or (snap_expected_sha256 and manifest.get("sha256") != snap_expected_sha256)
+            ):
+                raise RuntimeError(
+                    "Staged update manifest mismatch between staged directory, version, and SHA-256"
+                )
 
-        _updater_state.current_version = _updater_state.target_version or _updater_state.current_version
-        _updater_state.status = "applied"
-        _updater_state.updated_at = time.time()
-        return _updater_state.to_dict()
-    except Exception as exc:
-        # Automatic atomic rollback!
-        if app_dir.exists():
-            shutil.rmtree(app_dir, ignore_errors=True)
-        if had_existing and backup_dir.exists():
-            shutil.move(str(backup_dir), str(app_dir))
-        _updater_state.status = "rolled_back"
-        _updater_state.error = f"Update failed and was automatically rolled back: {exc}"
-        _updater_state.updated_at = time.time()
-        raise RuntimeError(_updater_state.error) from exc
+        # Validate application payload before touching active directory
+        if not validate_update_payload(staged_dir):
+            with _updater_lock:
+                _updater_state.status = "failed"
+                _updater_state.error = "Update payload validation failed: missing or invalid ODS.exe binary"
+                _updater_state.updated_at = time.time()
+                raise RuntimeError(_updater_state.error)
+
+        app_dir = app_dir.resolve()
+        app_dir.parent.mkdir(parents=True, exist_ok=True)
+        backup_dir = get_updates_root() / f"backup-{snap_current_version}-{int(time.time() * 1000)}"
+
+        had_existing = app_dir.exists()
+        if had_existing:
+            shutil.move(str(app_dir), str(backup_dir))
+            with _updater_lock:
+                _updater_state.backup_dir = str(backup_dir)
+
+        try:
+            shutil.copytree(str(staged_dir), str(app_dir))
+            if verify_callback is not None and not verify_callback(app_dir):
+                raise RuntimeError("Post-update health verification failed")
+
+            # Update ODS_VERSION in DATA_DIR/.env while preserving all owner settings
+            if config.DATA_DIR:
+                env_path = (Path(config.DATA_DIR) / ".env").resolve()
+                if env_path.is_file():
+                    _update_env_version_transactional(env_path, snap_target_version)
+
+            with _updater_lock:
+                _updater_state.current_version = snap_target_version or snap_current_version
+                _updater_state.status = "applied"
+                _updater_state.error = None
+                _updater_state.updated_at = time.time()
+                return _updater_state.to_dict()
+        except Exception as exc:
+            # Automatic atomic rollback!
+            if app_dir.exists():
+                shutil.rmtree(app_dir, ignore_errors=True)
+            if had_existing and backup_dir.exists():
+                shutil.move(str(backup_dir), str(app_dir))
+            with _updater_lock:
+                _updater_state.status = "rolled_back"
+                _updater_state.error = f"Update failed and was automatically rolled back: {exc}"
+                _updater_state.updated_at = time.time()
+                raise RuntimeError(_updater_state.error) from exc
+    finally:
+        with _updater_lock:
+            if _active_operation == "applying":
+                _active_operation = None

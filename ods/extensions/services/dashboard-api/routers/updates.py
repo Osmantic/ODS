@@ -517,7 +517,7 @@ async def post_stage_native_update(payload: dict):
             status_code=400,
             detail="Native updates are only supported on Windows Desktop profile",
         )
-    from native_updater import stage_native_update
+    from native_updater import UpdateTransactionBusyError, stage_native_update
 
     target_version = str(payload.get("targetVersion") or payload.get("version") or "").strip()
     download_url = str(payload.get("downloadUrl") or payload.get("url") or "").strip()
@@ -538,6 +538,8 @@ async def post_stage_native_update(payload: dict):
             release_notes=payload.get("releaseNotes"),
         )
         return {"ok": True, **state}
+    except UpdateTransactionBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -545,21 +547,10 @@ async def post_stage_native_update(payload: dict):
 
 
 def _production_update_verify_callback(target_dir: Path) -> bool:
-    """Validate installed application payload and version integrity."""
-    from native_updater import validate_update_payload
+    """Validate installed PE payload, version stamp, and bounded runtime health."""
+    from native_updater import verify_installed_runtime_health
 
-    if not validate_update_payload(target_dir):
-        logger.error("Post-update verification failed: missing required binary in %s", target_dir)
-        return False
-    version_file = target_dir / ".version"
-    if version_file.is_file():
-        try:
-            data = json.loads(version_file.read_text(encoding="utf-8"))
-            if not data.get("version"):
-                return False
-        except Exception:
-            return False
-    return True
+    return verify_installed_runtime_health(target_dir)
 
 
 @router.post("/api/update/native/apply", dependencies=[Depends(verify_api_key)])
