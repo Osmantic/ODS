@@ -9,7 +9,7 @@ on:
       - 'ods/tests/test-gpu-reassign-manual.sh'
       - '.github/workflows/test-nvidia-mig.yml'
   push:
-    branches: [public-beta]
+    branches: [main]
     paths:
       - 'ods/installers/lib/nvidia-topo.sh'
       - 'ods/ods-cli'

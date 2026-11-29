@@ -6,7 +6,7 @@ on:
       - 'ods/tests/test-memory-shepherd-config.py'
       - '.github/workflows/test-memory-config.yml'
   push:
-    branches: [main, public-beta]
+    branches: [main]
     paths:
       - 'ods/memory-shepherd/**'
       - 'ods/tests/test-memory-shepherd-config.py'

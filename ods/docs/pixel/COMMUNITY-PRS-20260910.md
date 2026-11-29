@@ -1,5 +1,11 @@
 # Community PR integration — 10 September 2026
 
+> **Historical snapshot — September 10, 2026.** The status and running-work
+> descriptions below apply to that checkpoint. The former `public-beta` branch
+> was [promoted into `main`](../PUBLIC_BETA_PROMOTION_2026-09.md) on September 24,
+> 2026 and no longer accepts changes. See [Release Channels](../RELEASE_CHANNELS.md)
+> for current ODS guidance. The original evidence below is preserved.
+
 This beta-only composition starts at public-beta `d7d76cdc` and preserves the
 existing OpenClaw/Portal work. It does not merge public-beta into main or qualify
 a general release.

@@ -3,7 +3,7 @@ name: Test install readiness
 on:
   pull_request:
   push:
-    branches: [main, master, public-beta]
+    branches: [main, master]
 
 permissions:
   contents: read
