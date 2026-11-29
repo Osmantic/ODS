@@ -302,7 +302,7 @@ function Assert-ODSPortalNvidiaReady([string]$Distro, $WindowsDriver) {
     if ($gpu.Code -ne 0 -or $gpu.Output -notmatch '(?m)^GPU \d+:') {
         throw "Windows has NVIDIA driver $WindowsDriver, but $Distro cannot see the GPU. Run wsl --update, then wsl --shutdown, reopen Ubuntu and check that nvidia-smi lists your GPU. Do not install NVIDIA drivers inside Ubuntu."
     }
-    $runtimes = Invoke-ODSPortalWsl -Arguments @('--distribution', $Distro, '--exec', 'docker', 'info', '--format', '{{json .Runtimes}}')
+    $runtimes = Invoke-ODSPortalWslProbe -Arguments @('--distribution', $Distro, '--exec', 'docker', 'info', '--format', '{{json .Runtimes}}')
     if ($runtimes.Code -ne 0 -or $runtimes.Output -notmatch '"nvidia"\s*:') {
         throw "Docker Desktop is not exposing its NVIDIA runtime to $Distro. Update Docker Desktop, keep 'Use the WSL 2 based engine' enabled, restart Docker Desktop, then rerun. ODS does not install a second NVIDIA container toolkit inside Ubuntu."
     }
@@ -393,7 +393,7 @@ function Initialize-ODSPortalDocker([string]$Distro, [System.Collections.IDictio
         if (-not (Wait-ODSPortalDistroDocker $Distro $script:ODSPortalDockerWaitSeconds)) { throw "Docker Desktop is still not connected to $Distro. $steps Then rerun this command." }
     }
     foreach ($arguments in @(@('docker','info'), @('docker','compose','version'))) {
-        $probe = Invoke-ODSPortalWsl -Arguments (@('--distribution', $Distro, '--exec') + $arguments)
+        $probe = Invoke-ODSPortalWslProbe -Arguments (@('--distribution', $Distro, '--exec') + $arguments)
         if ($probe.Code -ne 0) {
             throw "Docker is not ready inside $Distro. Open Docker Desktop > Settings > Resources > WSL Integration, turn on $Distro and click Apply & restart. In Ubuntu, docker info AND docker compose version must succeed as your normal user. See https://docs.docker.com/desktop/features/wsl/ ."
         }
