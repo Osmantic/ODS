@@ -1033,7 +1033,7 @@ def execute_workspace_file_blocks(reply_text: str, user_prompt: str = "") -> lis
 def create_workspace_preview_record(
     delivered_files: list[dict[str, Any]],
     listener_port: int = 3101,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build compliant pixel preview marker, manifest, and snapshot changes for Portal workspace integration."""
     if not delivered_files:
         raise ValueError("No valid delivered files provided")
@@ -1132,7 +1132,7 @@ def create_workspace_preview_record(
     site_id = f"site-{overall_sha256[:24]}"
     url = f"http://{site_id}.localhost:{listener_port}/{site_id}/"
 
-    preview_marker = {
+    preview_marker: dict[str, Any] = {
         "bytes": total_bytes,
         "entrySha256": entry_sha256,
         "files": files_count,
@@ -1145,7 +1145,7 @@ def create_workspace_preview_record(
         "url": url,
     }
 
-    manifest_record = {
+    manifest_record: dict[str, Any] = {
         "schemaVersion": 1,
         "siteId": site_id,
         "sha256": overall_sha256,
@@ -1265,6 +1265,8 @@ def _execute_native_tool(
     """
     clean_name = (name or "").strip()
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    res: dict[str, Any]
+    event: dict[str, Any]
 
     if clean_name == "write":
         path = str(args.get("path") or "").strip()
@@ -1686,7 +1688,7 @@ async def stream_native_chat_completion(
 
                     # Emit live running task activity packet
                     target_path = str(args.get("path") or args.get("relativeDirectory") or "")
-                    live_event = {
+                    live_event: dict[str, Any] = {
                         "kind": "edit" if fn_name in ("write", "edit") else "read" if fn_name == "read" else "preview",
                         "state": "running",
                         "startedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
