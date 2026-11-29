@@ -61,7 +61,7 @@ on:
       - 'ods/bin/ods-host-agent.py'
       - '.github/workflows/test-macos-bridge.yml'
   push:
-    branches: [main, public-beta]
+    branches: [main]
     paths:
       - 'ods/bin/ods-macos-llm-bridge.py'
       - 'ods/tests/test_macos_llm_bridge.py'

@@ -7,7 +7,7 @@ on:
       - 'ods/tests/test-compose-failure-report.sh'
       - '.github/workflows/test-compose-report-redaction.yml'
   push:
-    branches: [public-beta]
+    branches: [main]
     paths:
       - 'ods/installers/lib/compose-failure-report.sh'
       - 'ods/tests/test_compose_report_redaction_progress.py'

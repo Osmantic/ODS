@@ -1,5 +1,11 @@
 # Portal public-beta community handoff
 
+> **Historical snapshot — September 10, 2026.** The status and running-work
+> descriptions below apply to that checkpoint. The former `public-beta` branch
+> was [promoted into `main`](../PUBLIC_BETA_PROMOTION_2026-09.md) on September 24,
+> 2026 and no longer accepts changes. See [Release Channels](../RELEASE_CHANNELS.md)
+> for current ODS guidance. The original evidence below is preserved.
+
 Updated 10 September 2026. The owner ended the continuous supervised fleet campaign to move to other priorities. This is a handoff of an experimental public beta, not completed release acceptance. The test heartbeat is paused, both task goals are cleared, and the five native ODS test sessions and owned local review/build jobs are terminal. ODS and model services remain available; the machines have not been shut down.
 
 ## Published code

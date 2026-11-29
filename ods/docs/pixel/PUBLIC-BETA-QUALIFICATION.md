@@ -1,5 +1,11 @@
 # Portal public beta — 10 September 2026
 
+> **Historical snapshot — September 10, 2026.** The status and running-work
+> descriptions below apply to that checkpoint. The former `public-beta` branch
+> was [promoted into `main`](../PUBLIC_BETA_PROMOTION_2026-09.md) on September 24,
+> 2026 and no longer accepts changes. See [Release Channels](../RELEASE_CHANNELS.md)
+> for current ODS guidance. The original evidence below is preserved.
+
 Portal (currently labelled Pixel in parts of ODS) is a core ODS feature in public beta. On 10 September the owner ended the continuous supervised fleet campaign and handed further testing and improvements to the community. Both main PRs remain open and unmerged. This is not a declaration of general release readiness.
 
 **Start with [COMMUNITY-HANDOFF.md](COMMUNITY-HANDOFF.md)** for the final published/installed state, completed evidence, staged-but-uninstalled images, related PRs, and remaining work. Both task goals are cleared and the recurring fleet-test automation is paused. The checkpoints below are historical; references to running repairs or next actions do not authorize or describe ongoing automatic work.
