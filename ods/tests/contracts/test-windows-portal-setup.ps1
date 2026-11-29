@@ -179,8 +179,11 @@ function Invoke-ODSPortalLinuxInstaller([string]$InstallerRoot, [string]$Distro,
     $script:capturedEnvironment = $ForwardEnvironment
     return $script:delegateCode
 }
-function Invoke-ODSPortalWsl([string[]]$Arguments) {
+function Invoke-ODSPortalWslProbe([string[]]$Arguments) { return Invoke-ODSPortalWsl -Arguments $Arguments -Bounded }
+function Invoke-ODSPortalWsl([string[]]$Arguments, [switch]$Bounded) {
     $key = $Arguments -join ' '
+    # Docker can accept a connection and never answer (#8493).
+    if ($key -match ' --exec docker ' -and -not $Bounded) { throw "Docker probe without a time limit: $key" }
     $script:calls.Add($key)
     $code = 0
     $output = ''
