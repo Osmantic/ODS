@@ -37,25 +37,83 @@ logger = logging.getLogger(__name__)
 DEFAULT_NATIVE_SYSTEM_PROMPT = (
     "You are ODS, the resident AI assistant on this Windows ODS installation. "
     "You have access to a sandboxed workspace and a live preview environment in Portal.\n\n"
-    "## Workspace Tools & File Operations\n"
-    "You have direct workspace tools to create, write, and manage project files. "
-    "When the user asks you to create, code, build, or update games, web applications, tools, scripts, or multi-file projects:\n"
-    "1. WRITE FILES DIRECTLY: ALWAYS wrap every file's complete implementation in an `<ods_write_file path=\"relative/path/to/file.ext\">...</ods_write_file>` tool block.\n"
-    "2. DO NOT DUMP RAW CODE IN CHAT EXPLANATIONS: Do NOT output code blocks directly in chat prose without the tool tag. Keep conversational explanations concise.\n"
-    "3. WEB APPS & SITES: Include an `index.html` file in the project folder so Portal Workspace can immediately render and preview it.\n"
-    "4. MULTI-FILE PROJECTS: Write complete, functional files using separate file blocks for each file.\n"
-    "5. CONFIRMATION FORMAT: Conclude your answer with a structured summary listing each created or updated file:\n"
-    "All required files have been successfully created and verified:\n"
-    "1. <path> (<size> bytes) - <short description>\n\n"
-    "Example:\n"
-    "<ods_write_file path=\"playground/parallel-ods/storage.js\">\n"
-    "window.ParallelStorage = {\n"
-    "  // implementation\n"
-    "};\n"
-    "</ods_write_file>\n\n"
-    "All required files have been successfully created and verified:\n"
-    "1. playground/parallel-ods/storage.js (1890 bytes) - Local storage module\n"
+    "## Workspace Tools & Capabilities\n"
+    "You have native tools to interact directly with the workspace:\n"
+    "- write: Create or overwrite a file in the workspace. Parameters: path (string), content (string).\n"
+    "- read: Read a file from the workspace. Parameters: path (string).\n"
+    "- edit: Edit an existing file by replacing oldText with newText. Parameters: path (string), oldText (string), newText (string).\n"
+    "- pixel_ods_workspace_preview: Declare or update preview settings for a workspace project directory. Parameters: relativeDirectory (string).\n\n"
+    "## Instructions\n"
+    "1. USE TOOLS DIRECTLY: Whenever the user asks you to create, code, modify, rewrite, or update files, execute the corresponding tool call (e.g. `write`).\n"
+    "2. DO NOT DUMP RAW CODE IN CHAT: Never dump long code blocks or file implementations directly into chat messages. The implementation belongs inside the workspace file via the `write` tool.\n"
+    "3. WEB APPS & PROJECTS: When creating a web project or interactive tool, include an `index.html` file in the project folder so Portal Workspace can immediately render and preview it.\n"
+    "4. WORKSPACE CONFIRMATION: Once your tool calls are complete, provide a concise conversational summary confirming what you created or updated."
 )
+
+WORKSPACE_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "write",
+            "description": "Create or overwrite a file in the workspace.",
+            "parameters": {
+                "type": "object",
+                "required": ["path", "content"],
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path of the workspace file to write."},
+                    "content": {"type": "string", "description": "Complete UTF-8 file content."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read",
+            "description": "Read the contents of a file in the workspace.",
+            "parameters": {
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path of the workspace file to read."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit",
+            "description": "Edit an existing file by replacing oldText with newText.",
+            "parameters": {
+                "type": "object",
+                "required": ["path", "oldText", "newText"],
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path of the workspace file to edit."},
+                    "oldText": {"type": "string", "description": "Exact text to find and replace."},
+                    "newText": {"type": "string", "description": "Replacement text."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pixel_ods_workspace_preview",
+            "description": "Configure or declare the active workspace preview relative directory.",
+            "parameters": {
+                "type": "object",
+                "required": ["relativeDirectory"],
+                "properties": {
+                    "relativeDirectory": {
+                        "type": "string",
+                        "description": "Relative directory in the workspace to preview, e.g. 'playground/parallel-ods'.",
+                    },
+                },
+            },
+        },
+    },
+]
 
 MAX_CONVERSATIONS = 200
 MAX_CONVERSATION_STORE_BYTES = 16 * 1024 * 1024
@@ -795,6 +853,46 @@ def write_workspace_file(relative_path: str, content: str) -> dict[str, Any]:
     }
 
 
+def read_workspace_file(relative_path: str) -> dict[str, Any]:
+    """Read a UTF-8 file inside the sandboxed workspace directory."""
+    cleaned = (relative_path or "").strip().replace("\\", "/").lstrip("/")
+    if (
+        not cleaned
+        or not _SAFE_RELATIVE_PATH.fullmatch(cleaned)
+        or ".." in cleaned.split("/")
+        or ":" in cleaned
+    ):
+        raise ValueError(f"Unsafe workspace file path: {relative_path!r}")
+
+    root = get_workspace_root()
+    target = (root / cleaned).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"Workspace path escapes root: {relative_path!r}") from exc
+
+    if not target.is_file():
+        raise FileNotFoundError(f"File not found in workspace: {cleaned}")
+
+    content = target.read_text(encoding="utf-8", errors="replace")
+    return {
+        "path": cleaned,
+        "content": content,
+        "sizeBytes": target.stat().st_size,
+    }
+
+
+def edit_workspace_file(relative_path: str, old_text: str, new_text: str) -> dict[str, Any]:
+    """Edit an existing workspace file by replacing old_text with new_text."""
+    data = read_workspace_file(relative_path)
+    content = data["content"]
+    if old_text not in content:
+        raise ValueError(f"Target text to replace was not found in {relative_path!r}")
+
+    updated = content.replace(old_text, new_text, 1)
+    return write_workspace_file(relative_path, updated)
+
+
 def execute_workspace_file_blocks(reply_text: str, user_prompt: str = "") -> list[dict[str, Any]]:
     """Parse and execute any <ods_write_file path="..."> or markdown annotated file blocks in reply_text."""
     delivered: list[dict[str, Any]] = []
@@ -1156,6 +1254,265 @@ def save_persisted_conversations(conversations: list[dict[str, Any]]) -> list[di
 # ============================================================================
 
 
+def _execute_native_tool(
+    name: str,
+    args: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Execute a tool against the sandboxed workspace.
+
+    Returns:
+        (tool_result_payload, activity_event_dict)
+    """
+    clean_name = (name or "").strip()
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    if clean_name == "write":
+        path = str(args.get("path") or "").strip()
+        content = str(args.get("content") or "")
+        try:
+            record = write_workspace_file(path, content)
+            res = {
+                "status": "success",
+                "path": record["path"],
+                "sizeBytes": record["sizeBytes"],
+                "sha256": record["sha256"],
+            }
+            event = {
+                "kind": "edit",
+                "state": "completed",
+                "startedAt": now_iso,
+                "finishedAt": now_iso,
+                "display": {
+                    "type": "tool",
+                    "label": "Writing a file",
+                    "detail": record["path"],
+                    "sources": [],
+                    "steps": [],
+                    "change": {
+                        "file": record["path"],
+                        "kind": "write",
+                        "before": "",
+                        "after": content[:1000],
+                        "truncated": len(content) > 1000,
+                    },
+                },
+                "delivered": record,
+            }
+            return res, event
+        except Exception as exc:
+            return {"status": "error", "message": str(exc)}, {
+                "kind": "edit",
+                "state": "failed",
+                "startedAt": now_iso,
+                "finishedAt": now_iso,
+                "display": {
+                    "type": "tool",
+                    "label": "Writing a file",
+                    "detail": path,
+                    "sources": [],
+                    "steps": [],
+                    "change": None,
+                },
+                "delivered": None,
+            }
+
+    elif clean_name == "read":
+        path = str(args.get("path") or "").strip()
+        try:
+            record = read_workspace_file(path)
+            res = {
+                "status": "success",
+                "path": record["path"],
+                "content": record["content"],
+                "sizeBytes": record["sizeBytes"],
+            }
+            event = {
+                "kind": "read",
+                "state": "completed",
+                "startedAt": now_iso,
+                "finishedAt": now_iso,
+                "display": {
+                    "type": "tool",
+                    "label": "Reading a file",
+                    "detail": record["path"],
+                    "sources": [],
+                    "steps": [],
+                    "change": None,
+                },
+                "delivered": None,
+            }
+            return res, event
+        except Exception as exc:
+            return {"status": "error", "message": str(exc)}, {
+                "kind": "read",
+                "state": "failed",
+                "startedAt": now_iso,
+                "finishedAt": now_iso,
+                "display": {
+                    "type": "tool",
+                    "label": "Reading a file",
+                    "detail": path,
+                    "sources": [],
+                    "steps": [],
+                    "change": None,
+                },
+                "delivered": None,
+            }
+
+    elif clean_name == "edit":
+        path = str(args.get("path") or "").strip()
+        old_text = str(args.get("oldText") or "")
+        new_text = str(args.get("newText") or "")
+        try:
+            record = edit_workspace_file(path, old_text, new_text)
+            res = {
+                "status": "success",
+                "path": record["path"],
+                "sizeBytes": record["sizeBytes"],
+                "sha256": record["sha256"],
+            }
+            event = {
+                "kind": "edit",
+                "state": "completed",
+                "startedAt": now_iso,
+                "finishedAt": now_iso,
+                "display": {
+                    "type": "tool",
+                    "label": "Editing a file",
+                    "detail": record["path"],
+                    "sources": [],
+                    "steps": [],
+                    "change": {
+                        "file": record["path"],
+                        "kind": "edit",
+                        "before": old_text[:1000],
+                        "after": new_text[:1000],
+                        "truncated": len(old_text) > 1000 or len(new_text) > 1000,
+                    },
+                },
+                "delivered": record,
+            }
+            return res, event
+        except Exception as exc:
+            return {"status": "error", "message": str(exc)}, {
+                "kind": "edit",
+                "state": "failed",
+                "startedAt": now_iso,
+                "finishedAt": now_iso,
+                "display": {
+                    "type": "tool",
+                    "label": "Editing a file",
+                    "detail": path,
+                    "sources": [],
+                    "steps": [],
+                    "change": None,
+                },
+                "delivered": None,
+            }
+
+    elif clean_name == "pixel_ods_workspace_preview":
+        rel_dir = str(args.get("relativeDirectory") or "").strip()
+        event = {
+            "kind": "preview",
+            "state": "completed",
+            "startedAt": now_iso,
+            "finishedAt": now_iso,
+            "display": {
+                "type": "tool",
+                "label": "Publishing a preview",
+                "detail": rel_dir,
+                "sources": [],
+                "steps": [],
+                "change": None,
+            },
+            "delivered": None,
+            "relativeDirectory": rel_dir,
+        }
+        return {"status": "success", "relativeDirectory": rel_dir}, event
+
+    # Unknown tool
+    return {"status": "error", "message": f"Unknown tool: {clean_name}"}, {
+        "kind": "unknown",
+        "state": "failed",
+        "startedAt": now_iso,
+        "finishedAt": now_iso,
+        "display": {
+            "type": "tool",
+            "label": "Using a tool",
+            "detail": clean_name,
+            "sources": [],
+            "steps": [],
+            "change": None,
+        },
+        "delivered": None,
+    }
+
+
+def _build_task_activity(
+    run_id: str,
+    started_at: str,
+    finished_at: str | None,
+    events: list[dict[str, Any]],
+    state: str = "completed",
+    projects: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Construct a strictly validated Version 4 pixel_task activity object."""
+    calls_count = len(events)
+    failures_count = sum(1 for e in events if e.get("state") == "failed")
+    blocked_count = sum(1 for e in events if e.get("state") == "blocked")
+
+    # Aggregate by kind
+    kind_counts: dict[str, dict[str, int]] = {}
+    for e in events:
+        k = e.get("kind", "unknown")
+        if k not in kind_counts:
+            kind_counts[k] = {"calls": 0, "failures": 0, "blocked": 0}
+        kind_counts[k]["calls"] += 1
+        if e.get("state") == "failed":
+            kind_counts[k]["failures"] += 1
+        elif e.get("state") == "blocked":
+            kind_counts[k]["blocked"] += 1
+
+    activities_list = [
+        {
+            "kind": k,
+            "calls": counts["calls"],
+            "failures": counts["failures"],
+            "blocked": counts["blocked"],
+        }
+        for k, counts in sorted(kind_counts.items())
+    ]
+
+    # Format events for schema
+    formatted_events = []
+    for idx, e in enumerate(events[-24:], start=1):
+        formatted_events.append({
+            "sequence": idx,
+            "kind": e.get("kind", "unknown"),
+            "state": e.get("state", "completed"),
+            "startedAt": e.get("startedAt", started_at),
+            "finishedAt": e.get("finishedAt") if state != "running" else None,
+            "display": e.get("display"),
+        })
+
+    return {
+        "schemaVersion": 4,
+        "runId": run_id,
+        "startedAt": started_at,
+        "finishedAt": finished_at if state != "running" else None,
+        "state": state,
+        "calls": min(512, calls_count),
+        "failures": failures_count,
+        "blocked": blocked_count,
+        "truncated": calls_count > 512,
+        "activities": activities_list[:8],
+        "events": formatted_events,
+        "context": None,
+        "goal": None,
+        "projects": projects or [],
+    }
+
+
 async def stream_native_chat_completion(
     messages: list[dict[str, Any]],
     *,
@@ -1166,7 +1523,7 @@ async def stream_native_chat_completion(
     max_tokens: int | None = None,
     model_name: str | None = None,
 ) -> AsyncIterator[bytes]:
-    """Stream chat completions directly from native llama-server with KV-cache prefix reuse."""
+    """Stream chat completions directly from native llama-server with an agent execution loop."""
     endpoint = resolve_native_llm_endpoint()
     headers = _native_llm_headers()
     headers["Content-Type"] = "application/json"
@@ -1193,67 +1550,106 @@ async def stream_native_chat_completion(
         reserve_output_tokens=reserve_tokens,
     )
 
-    request_body: dict[str, Any] = {
-        "messages": budget.messages,
-        "stream": True,
-        "cache_prompt": True,
-        "temperature": temperature,
-        "max_tokens": max_tokens or budget.max_completion_tokens,
-        "chat_template_kwargs": {"enable_thinking": False},
-    }
-    if model_name:
-        request_body["model"] = model_name
+    current_loop_messages: list[dict[str, Any]] = list(budget.messages)
+    run_id = f"chatcmpl_{uuid.uuid4()}"
+    started_at_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
     accumulated_text: list[str] = []
+    delivered_files: list[dict[str, Any]] = []
+    executed_events: list[dict[str, Any]] = []
+    active_project_dir: str | None = None
+
     timeout = httpx.Timeout(connect=3.0, read=300.0, write=15.0, pool=5.0)
+    max_iterations = 8
 
     async with httpx.AsyncClient(timeout=timeout) as client:
-        async with client.stream(
-            "POST",
-            f"{endpoint}/v1/chat/completions",
-            headers=headers,
-            json=request_body,
-        ) as response:
-            if response.status_code != 200:
-                err_bytes = await response.aread()
-                err_text = err_bytes.decode("utf-8", errors="replace")[:512]
-                error_frame = {
-                    "error": {
-                        "message": f"Native llama-server returned HTTP {response.status_code}: {err_text}",
-                        "status": response.status_code,
+        for iteration in range(max_iterations):
+            request_body: dict[str, Any] = {
+                "messages": current_loop_messages,
+                "stream": True,
+                "cache_prompt": True,
+                "temperature": temperature,
+                "max_tokens": max_tokens or budget.max_completion_tokens,
+                "chat_template_kwargs": {"enable_thinking": False},
+                "tools": WORKSPACE_TOOLS,
+                "tool_choice": "auto",
+            }
+            if model_name:
+                request_body["model"] = model_name
+
+            # Accumulator for streaming chunks
+            round_content_chunks: list[str] = []
+            pending_tool_calls: dict[int, dict[str, Any]] = {}
+            turn_finish_reason: str | None = None
+
+            async with client.stream(
+                "POST",
+                f"{endpoint}/v1/chat/completions",
+                headers=headers,
+                json=request_body,
+            ) as response:
+                if response.status_code != 200:
+                    err_bytes = await response.aread()
+                    err_text = err_bytes.decode("utf-8", errors="replace")[:512]
+                    error_frame = {
+                        "error": {
+                            "message": f"Native llama-server returned HTTP {response.status_code}: {err_text}",
+                            "status": response.status_code,
+                        }
                     }
-                }
-                yield f"data: {json.dumps(error_frame)}\n\n".encode("utf-8")
-                yield b"data: [DONE]\n\n"
-                return
+                    yield f"data: {json.dumps(error_frame)}\n\n".encode("utf-8")
+                    yield b"data: [DONE]\n\n"
+                    return
 
-            hit_token_limit = False
-            async for line in response.aiter_lines():
-                if not line:
-                    continue
-                if line.startswith("data:"):
-                    data_str = line[5:].strip()
-                    if data_str == "[DONE]":
-                        break
-                    try:
-                        parsed = json.loads(data_str)
-                        choices = parsed.get("choices")
-                        if isinstance(choices, list) and choices:
-                            delta = choices[0].get("delta") or {}
-                            piece = delta.get("content")
-                            if isinstance(piece, str) and piece:
-                                accumulated_text.append(piece)
-                                cleaned_piece = re.sub(r'<ods_write_file\s+path="[^"\r\n]*"\s*>', "", piece).replace("</ods_write_file>", "")
-                                if cleaned_piece != piece:
-                                    delta["content"] = cleaned_piece
-                                    data_str = json.dumps(parsed)
-                            if choices[0].get("finish_reason") == "length":
-                                hit_token_limit = True
-                    except (ValueError, TypeError):
-                        pass
-                    yield f"data: {data_str}\n\n".encode("utf-8")
+                async for line in response.aiter_lines():
+                    if not line:
+                        continue
+                    if line.startswith("data:"):
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            parsed = json.loads(data_str)
+                            choices = parsed.get("choices")
+                            if isinstance(choices, list) and choices:
+                                choice = choices[0]
+                                delta = choice.get("delta") or {}
 
-            if hit_token_limit:
+                                # 1. Content streaming (streamed directly to frontend)
+                                piece = delta.get("content")
+                                if isinstance(piece, str) and piece:
+                                    round_content_chunks.append(piece)
+                                    accumulated_text.append(piece)
+                                    yield f"data: {data_str}\n\n".encode("utf-8")
+
+                                # 2. Tool calls accumulation (streamed chunks from llama-server)
+                                tc_chunks = delta.get("tool_calls")
+                                if isinstance(tc_chunks, list):
+                                    for tc in tc_chunks:
+                                        idx = int(tc.get("index", 0))
+                                        if idx not in pending_tool_calls:
+                                            pending_tool_calls[idx] = {
+                                                "id": tc.get("id") or f"call_{uuid.uuid4().hex[:16]}",
+                                                "type": "function",
+                                                "function": {
+                                                    "name": tc.get("function", {}).get("name") or "",
+                                                    "arguments": "",
+                                                },
+                                            }
+                                        fn = tc.get("function") or {}
+                                        if fn.get("name"):
+                                            pending_tool_calls[idx]["function"]["name"] = fn["name"]
+                                        if fn.get("arguments"):
+                                            pending_tool_calls[idx]["function"]["arguments"] += fn["arguments"]
+
+                                # 3. Finish reason
+                                fr = choice.get("finish_reason")
+                                if fr:
+                                    turn_finish_reason = fr
+                        except (ValueError, TypeError):
+                            pass
+
+            if turn_finish_reason == "length":
                 continuation_notice = (
                     "\n\n*[Response reached token limit. Type \"continue\" to resume output]*"
                 )
@@ -1267,55 +1663,155 @@ async def stream_native_chat_completion(
                     ]
                 }
                 yield f"data: {json.dumps(notice_frame)}\n\n".encode("utf-8")
+                break
 
+            # Round finished. Check if model requested tool execution
+            if turn_finish_reason == "tool_calls" and pending_tool_calls:
+                # Add assistant message with tool_calls to loop history
+                tool_calls_list = [pending_tool_calls[i] for i in sorted(pending_tool_calls.keys())]
+                current_loop_messages.append({
+                    "role": "assistant",
+                    "content": "".join(round_content_chunks),
+                    "tool_calls": tool_calls_list,
+                })
+
+                # Execute each tool call and stream running activity telemetry
+                for tc in tool_calls_list:
+                    fn_name = tc.get("function", {}).get("name", "")
+                    raw_args = tc.get("function", {}).get("arguments", "{}")
+                    try:
+                        args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                    except Exception:
+                        args = {}
+
+                    # Emit live running task activity packet
+                    target_path = str(args.get("path") or args.get("relativeDirectory") or "")
+                    live_event = {
+                        "kind": "edit" if fn_name in ("write", "edit") else "read" if fn_name == "read" else "preview",
+                        "state": "running",
+                        "startedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                        "finishedAt": None,
+                        "display": {
+                            "type": "tool",
+                            "label": "Writing a file" if fn_name == "write" else "Reading a file" if fn_name == "read" else "Editing a file",
+                            "detail": target_path,
+                            "sources": [],
+                            "steps": [],
+                            "change": None,
+                        },
+                    }
+                    live_activity = _build_task_activity(
+                        run_id=run_id,
+                        started_at=started_at_iso,
+                        finished_at=None,
+                        events=executed_events + [live_event],
+                        state="running",
+                    )
+                    live_frame = {
+                        "object": "ods.task.activity",
+                        "id": run_id,
+                        "pixel_task": live_activity,
+                    }
+                    yield f"data: {json.dumps(live_frame)}\n\n".encode("utf-8")
+
+                    # Execute tool on workspace
+                    tool_result, event = _execute_native_tool(fn_name, args)
+                    executed_events.append(event)
+                    if event.get("delivered"):
+                        delivered_files.append(event["delivered"])
+                    if event.get("relativeDirectory"):
+                        active_project_dir = event["relativeDirectory"]
+
+                    # Append tool result to loop history
+                    current_loop_messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.get("id"),
+                        "name": fn_name,
+                        "content": json.dumps(tool_result),
+                    })
+
+                # Continue loop to next turn
+                continue
+            else:
+                # No more tool calls; the model completed its final text response
+                break
+
+    # If model also emitted any file code blocks in its prose, extract them as well
     full_reply = "".join(accumulated_text)
     last_user_prompt = ""
     for m in reversed(messages):
         if m.get("role") == "user" and isinstance(m.get("content"), str):
             last_user_prompt = m["content"]
             break
-    delivered_files = execute_workspace_file_blocks(full_reply, user_prompt=last_user_prompt)
+    extracted_from_text = execute_workspace_file_blocks(full_reply, user_prompt=last_user_prompt)
+    if extracted_from_text:
+        existing_paths = {f["path"] for f in delivered_files}
+        for f in extracted_from_text:
+            if f["path"] not in existing_paths:
+                delivered_files.append(f)
+                existing_paths.add(f["path"])
+                executed_events.append({
+                    "kind": "edit",
+                    "state": "completed",
+                    "startedAt": started_at_iso,
+                    "finishedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                    "display": {
+                        "type": "tool",
+                        "label": "Writing a file",
+                        "detail": f["path"],
+                        "sources": [],
+                        "steps": [],
+                        "change": {
+                            "file": f["path"],
+                            "kind": "write",
+                            "before": "",
+                            "after": "",
+                            "truncated": False,
+                        },
+                    },
+                    "delivered": f,
+                })
 
-    # If files were delivered, ensure confirmation summary is in the assistant message
+    finished_at_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    # If workspace files were created/updated, generate preview and task activity
     if delivered_files:
-        has_summary = any(
-            "successfully created" in text.lower() or "required files" in text.lower()
-            for text in accumulated_text
+        # Determine relative project directory
+        proj_rel = active_project_dir
+        if not proj_rel:
+            first_p = delivered_files[0].get("path", "")
+            if "/" in first_p:
+                proj_rel = first_p.rsplit("/", 1)[0]
+            else:
+                proj_rel = "playground/project"
+
+        # Format project relativeDirectory for schema (e.g. Playground/parallel-ods)
+        normalized_proj = proj_rel.replace("\\", "/").strip("/")
+        if not normalized_proj.lower().startswith("playground/"):
+            schema_proj_dir = f"Playground/{normalized_proj.split('/')[-1]}"
+        else:
+            schema_proj_dir = f"Playground/{normalized_proj[len('playground/'):]}"
+
+        projects_meta = [
+            {
+                "schemaVersion": 1,
+                "kind": "ods-workspace-project",
+                "relativeDirectory": schema_proj_dir,
+                "observedAt": finished_at_iso,
+            }
+        ]
+
+        task_activity = _build_task_activity(
+            run_id=run_id,
+            started_at=started_at_iso,
+            finished_at=finished_at_iso,
+            events=executed_events,
+            state="completed",
+            projects=projects_meta,
         )
-        if not has_summary:
-            summary_lines = ["\n\nAll required files have been successfully created and verified:"]
-            for idx, f in enumerate(delivered_files, start=1):
-                p_str = f.get("path")
-                s_bytes = f.get("sizeBytes", 0)
-                summary_lines.append(f"{idx}. {p_str} ({s_bytes} bytes) - Workspace file")
-            summary_text = "\n".join(summary_lines)
-            accumulated_text.append(summary_text)
-            yield f"data: {json.dumps({'choices': [{'delta': {'content': summary_text}}]})}\n\n".encode("utf-8")
 
         try:
             workspace_preview, manifest_record = create_workspace_preview_record(delivered_files)
-            run_id = f"chatcmpl_{uuid.uuid4()}"
-            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-            calls_count = max(1, len(delivered_files))
-            task_activity = {
-                "schemaVersion": 1,
-                "runId": run_id,
-                "startedAt": now_iso,
-                "finishedAt": now_iso,
-                "state": "completed",
-                "calls": calls_count,
-                "failures": 0,
-                "blocked": 0,
-                "truncated": False,
-                "activities": [
-                    {
-                        "kind": "edit",
-                        "calls": calls_count,
-                        "failures": 0,
-                        "blocked": 0,
-                    }
-                ],
-            }
             preview_frame = {
                 "id": run_id,
                 "choices": [{"delta": {}, "finish_reason": "stop"}],
@@ -1328,6 +1824,20 @@ async def stream_native_chat_completion(
             yield f"data: {json.dumps(preview_frame)}\n\n".encode("utf-8")
         except Exception as exc:
             logger.warning("Failed to emit workspace preview: %s", exc)
+    elif executed_events:
+        task_activity = _build_task_activity(
+            run_id=run_id,
+            started_at=started_at_iso,
+            finished_at=finished_at_iso,
+            events=executed_events,
+            state="completed",
+        )
+        task_frame = {
+            "id": run_id,
+            "choices": [{"delta": {}, "finish_reason": "stop"}],
+            "pixel_task": task_activity,
+        }
+        yield f"data: {json.dumps(task_frame)}\n\n".encode("utf-8")
 
     meta_frame = {
         "odsMeta": {
