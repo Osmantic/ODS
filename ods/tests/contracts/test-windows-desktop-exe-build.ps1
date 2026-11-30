@@ -150,12 +150,37 @@ try {
         Assert-True ($portStatus.dashboardApiListening -eq $false) "Custom port 3901 is not running while services stopped"
         Assert-True ($portStatus.llamaServerListening -eq $false) "Custom port 8985 is not running while services stopped"
 
-        # Test CLI argument port overrides
+        $portFormRaw = (& $odsExe "--install-dir=$portInstallDir" "--appdata-dir=$customAppDataDir" --form-config-json | Out-String).Trim()
+        $portForm = $portFormRaw | ConvertFrom-Json
+        Assert-True ($portForm.dashboardPort -eq 3901) "DesktopShellForm derives custom dashboardPort (3901) from .env when no CLI override is given"
+        Assert-True ($portForm.llamaPort -eq 8985) "DesktopShellForm derives custom llamaPort (8985) from .env when no CLI override is given"
+        Assert-True ($portForm.portalUrl -eq 'http://localhost:3901/pixel') "DesktopShellForm computes portalUrl from .env custom port"
+
+        # Test explicit CLI override back to default ports (3101 / 8085) against both --status-json and the actual Form
+        $defaultOverrideStatusRaw = (& $odsExe "--install-dir=$portInstallDir" "--appdata-dir=$customAppDataDir" "--dashboard-port=3101" "--llama-port=8085" --status-json | Out-String).Trim()
+        $defaultOverrideStatus = $defaultOverrideStatusRaw | ConvertFrom-Json
+        Assert-True ($defaultOverrideStatus.dashboardPort -eq 3101) "ODS.exe --status-json honors explicit --dashboard-port=3101 override over .env 3901"
+        Assert-True ($defaultOverrideStatus.llamaPort -eq 8085) "ODS.exe --status-json honors explicit --llama-port=8085 override over .env 8985"
+        Assert-True ($defaultOverrideStatus.portalUrl -eq 'http://localhost:3101/pixel') "ODS.exe --status-json honors default portalUrl when overridden via CLI"
+
+        $defaultOverrideFormRaw = (& $odsExe "--install-dir=$portInstallDir" "--appdata-dir=$customAppDataDir" "--dashboard-port=3101" "--llama-port=8085" --form-config-json | Out-String).Trim()
+        $defaultOverrideForm = $defaultOverrideFormRaw | ConvertFrom-Json
+        Assert-True ($defaultOverrideForm.dashboardPort -eq 3101) "DesktopShellForm honors explicit --dashboard-port=3101 override over .env 3901"
+        Assert-True ($defaultOverrideForm.llamaPort -eq 8085) "DesktopShellForm honors explicit --llama-port=8085 override over .env 8985"
+        Assert-True ($defaultOverrideForm.portalUrl -eq 'http://localhost:3101/pixel') "DesktopShellForm sets portalUrl to http://localhost:3101/pixel when explicitly overridden"
+
+        # Test CLI argument port overrides to nondefault ports
         $overrideStatusRaw = (& $odsExe "--install-dir=$portInstallDir" "--appdata-dir=$customAppDataDir" "--dashboard-port=4101" "--llama-port=9085" --status-json | Out-String).Trim()
         $overrideStatus = $overrideStatusRaw | ConvertFrom-Json
         Assert-True ($overrideStatus.dashboardPort -eq 4101) "ODS.exe honors --dashboard-port=4101 CLI override"
         Assert-True ($overrideStatus.llamaPort -eq 9085) "ODS.exe honors --llama-port=9085 CLI override"
         Assert-True ($overrideStatus.portalUrl -eq 'http://localhost:4101/pixel') "ODS.exe computes portalUrl from CLI override port"
+
+        $overrideFormRaw = (& $odsExe "--install-dir=$portInstallDir" "--appdata-dir=$customAppDataDir" "--dashboard-port=4101" "--llama-port=9085" --form-config-json | Out-String).Trim()
+        $overrideForm = $overrideFormRaw | ConvertFrom-Json
+        Assert-True ($overrideForm.dashboardPort -eq 4101) "DesktopShellForm honors --dashboard-port=4101 CLI override"
+        Assert-True ($overrideForm.llamaPort -eq 9085) "DesktopShellForm honors --llama-port=9085 CLI override"
+        Assert-True ($overrideForm.portalUrl -eq 'http://localhost:4101/pixel') "DesktopShellForm computes portalUrl from CLI override port"
 
         # Test shortcut generation with nondefault ports
         $customPortLinkPath = Join-Path $shortcutTestDir 'ODS-CustomPort.lnk'

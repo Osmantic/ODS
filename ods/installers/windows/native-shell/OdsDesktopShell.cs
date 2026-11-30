@@ -215,6 +215,22 @@ namespace OdsNativeDesktop
                     Console.WriteLine(json);
                     return 0;
                 }
+                else if (a == "--form-config-json")
+                {
+                    using (DesktopShellForm form = new DesktopShellForm(installDir, appDataDir, dashboardPort, llamaPort, false))
+                    {
+                        string formJson = string.Format(
+                            "{{\"installDir\":\"{0}\",\"appDataDir\":\"{1}\",\"dashboardPort\":{2},\"llamaPort\":{3},\"portalUrl\":\"{4}\"}}",
+                            EscapeJson(form.InstallDir),
+                            EscapeJson(form.AppDataDir),
+                            form.DashboardPort,
+                            form.LlamaPort,
+                            EscapeJson(form.PortalTargetUrl)
+                        );
+                        Console.WriteLine(formJson);
+                    }
+                    return 0;
+                }
             }
 
             bool createdNew;
@@ -372,31 +388,16 @@ namespace OdsNativeDesktop
         private bool _suppressComboEvent;
         private DateTime _lastStartAttemptUtc = DateTime.MinValue;
 
-        public DesktopShellForm(string installDir, string appDataDir, int dashboardPort = 3101, int llamaPort = 8085)
+        internal string InstallDir { get { return _installDir; } }
+        internal string AppDataDir { get { return _appDataDir; } }
+        internal int DashboardPort { get { return _dashboardPort; } }
+        internal int LlamaPort { get { return _llamaPort; } }
+        internal string PortalTargetUrl { get { return _portalTargetUrl; } }
+
+        public DesktopShellForm(string installDir, string appDataDir, int dashboardPort = 3101, int llamaPort = 8085, bool startBackgroundServices = true)
         {
             _installDir = installDir;
             _appDataDir = appDataDir;
-
-            Dictionary<string, string> env = ReadDotEnv();
-            if (dashboardPort == 3101)
-            {
-                if (env.ContainsKey("DASHBOARD_PORT"))
-                {
-                    int dp;
-                    if (int.TryParse(env["DASHBOARD_PORT"], out dp) && dp > 0) dashboardPort = dp;
-                }
-                else if (env.ContainsKey("PORT"))
-                {
-                    int dp;
-                    if (int.TryParse(env["PORT"], out dp) && dp > 0) dashboardPort = dp;
-                }
-            }
-            if (llamaPort == 8085 && env.ContainsKey("LLAMA_PORT"))
-            {
-                int lp;
-                if (int.TryParse(env["LLAMA_PORT"], out lp) && lp > 0) llamaPort = lp;
-            }
-
             _dashboardPort = dashboardPort;
             _llamaPort = llamaPort;
             _portalTargetUrl = string.Format("http://localhost:{0}/pixel", _dashboardPort);
@@ -441,7 +442,7 @@ namespace OdsNativeDesktop
                 Icon = appIcon,
                 Text = "ODS Windows Native Desktop",
                 ContextMenuStrip = trayMenu,
-                Visible = true
+                Visible = startBackgroundServices
             };
             _trayIcon.DoubleClick += (s, e) => RestoreMainWindow();
 
@@ -550,13 +551,33 @@ namespace OdsNativeDesktop
 
             Load += OnFormLoad;
 
-            ThreadPool.QueueUserWorkItem(_ => EnsureNativeServicesStarted());
-
             _statusTimer = new System.Windows.Forms.Timer { Interval = 1500 };
             _statusTimer.Tick += (s, e) => RefreshStatusAndNavigateIfReady();
-            _statusTimer.Start();
 
-            RefreshStatusAndNavigateIfReady();
+            if (startBackgroundServices)
+            {
+                ThreadPool.QueueUserWorkItem(_ => EnsureNativeServicesStarted());
+                _statusTimer.Start();
+                RefreshStatusAndNavigateIfReady();
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_statusTimer != null)
+                {
+                    _statusTimer.Stop();
+                    _statusTimer.Dispose();
+                }
+                if (_trayIcon != null)
+                {
+                    _trayIcon.Visible = false;
+                    _trayIcon.Dispose();
+                }
+            }
+            base.Dispose(disposing);
         }
 
         protected override void OnHandleCreated(EventArgs e)
