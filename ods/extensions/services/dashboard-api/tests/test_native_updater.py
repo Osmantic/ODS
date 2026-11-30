@@ -649,3 +649,160 @@ def test_apply_rolls_back_on_failed_runtime_health_check_and_preserves_env(tmp_p
     assert get_native_updater_state()["status"] == "rolled_back"
     assert (app_dir / "ODS.exe").read_bytes() == original_exe
     assert env_path.read_text(encoding="utf-8") == original_env
+
+
+def test_apply_and_rollback_with_installer_layout_data_dir_inside_install_dir(tmp_path, monkeypatch):
+    """Installer layout (DATA_DIR = INSTALL_DIR/data) applies and rolls back cleanly while preserving owner data."""
+    install_dir = tmp_path / "ods"
+    data_dir = install_dir / "data"
+    conv_dir = data_dir / "conversations"
+    models_dir = install_dir / "models"
+    dash_api_dir = install_dir / "dashboard-api"
+    conv_dir.mkdir(parents=True)
+    models_dir.mkdir(parents=True)
+    dash_api_dir.mkdir(parents=True)
+
+    original_pe = _make_minimal_pe_bytes(b"INSTALLER_V300")
+    (install_dir / "ODS.exe").write_bytes(original_pe)
+    (dash_api_dir / "main.py").write_text("# v3.0.0\n", encoding="utf-8")
+
+    conv_file = conv_dir / "chat.json"
+    conv_file.write_text('{"messages": ["important-owner-chat"]}', encoding="utf-8")
+    model_file = models_dir / "local-model.gguf"
+    model_file.write_bytes(b"OWNER_GGUF_WEIGHTS")
+    env_file = install_dir / ".env"
+    env_file.write_text(
+        "ODS_VERSION=3.0.0\nDASHBOARD_PASSWORD=keep-owner-secret\nCUSTOM_SETTING=keep\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(config, "INSTALL_DIR", str(install_dir))
+    monkeypatch.setattr(config, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(config, "WINDOWS_DESKTOP_PROFILE", True)
+    reset_native_updater_state("3.0.0")
+
+    pe_v310 = _make_minimal_pe_bytes(b"INSTALLER_V310")
+    zip_v310 = _make_zip_bytes(
+        {
+            "ODS.exe": pe_v310,
+            "dashboard-api/main.py": b"# v3.1.0\n",
+        }
+    )
+    sha_v310 = hashlib.sha256(zip_v310).hexdigest()
+
+    client = TestClient(main.app)
+    headers = {"Authorization": f"Bearer {security.DASHBOARD_API_KEY}"}
+
+    with patch("native_updater.httpx.AsyncClient", lambda **kw: _FakeAsyncClient(zip_v310, **kw)):
+        stage_resp = client.post(
+            "/api/update/native/stage",
+            headers=headers,
+            json={
+                "targetVersion": "3.1.0",
+                "downloadUrl": "https://releases.open-dev-society.org/ods-3.1.0.zip",
+                "expectedSha256": sha_v310,
+            },
+        )
+    assert stage_resp.status_code == 200
+    assert stage_resp.json()["status"] == "staged"
+
+    with patch("native_updater._default_launch_health_check", return_value=True):
+        apply_resp = client.post("/api/update/native/apply", headers=headers, json={})
+    assert apply_resp.status_code == 200
+    applied_body = apply_resp.json()
+    assert applied_body["status"] == "applied"
+    assert applied_body["currentVersion"] == "3.1.0"
+
+    # Backup directory lives outside install_dir so shutil.move never moves install_dir into itself
+    backup_path = Path(applied_body["backupDir"]).resolve()
+    assert install_dir.resolve() not in backup_path.parents
+    assert backup_path != install_dir.resolve()
+
+    # Application files updated, while owner data/, models/, and .env settings stayed intact
+    assert (install_dir / "ODS.exe").read_bytes() == pe_v310
+    assert (dash_api_dir / "main.py").read_text(encoding="utf-8") == "# v3.1.0\n"
+    assert conv_file.read_text(encoding="utf-8") == '{"messages": ["important-owner-chat"]}'
+    assert model_file.read_bytes() == b"OWNER_GGUF_WEIGHTS"
+    env_after = env_file.read_text(encoding="utf-8")
+    assert "ODS_VERSION=3.1.0" in env_after
+    assert "DASHBOARD_PASSWORD=keep-owner-secret" in env_after
+    assert "CUSTOM_SETTING=keep" in env_after
+
+    # Stage 3.2.0 and fail runtime verification -> automatic rollback must preserve owner data
+    pe_v320 = _make_minimal_pe_bytes(b"BROKEN_V320")
+    zip_v320 = _make_zip_bytes(
+        {
+            "ODS.exe": pe_v320,
+            "dashboard-api/main.py": b"# broken 3.2.0\n",
+        }
+    )
+    sha_v320 = hashlib.sha256(zip_v320).hexdigest()
+
+    with patch("native_updater.httpx.AsyncClient", lambda **kw: _FakeAsyncClient(zip_v320, **kw)):
+        stage_320 = client.post(
+            "/api/update/native/stage",
+            headers=headers,
+            json={
+                "targetVersion": "3.2.0",
+                "downloadUrl": "https://releases.open-dev-society.org/ods-3.2.0.zip",
+                "expectedSha256": sha_v320,
+            },
+        )
+    assert stage_320.status_code == 200
+
+    class _FailedProc:
+        returncode = 1
+
+    with patch("native_updater.subprocess.run", return_value=_FailedProc()):
+        rollback_resp = client.post("/api/update/native/apply", headers=headers, json={})
+    assert rollback_resp.status_code == 409
+    assert "automatically rolled back" in rollback_resp.json()["detail"]
+
+    state_after_rollback = get_native_updater_state()
+    assert state_after_rollback["status"] == "rolled_back"
+    assert (install_dir / "ODS.exe").read_bytes() == pe_v310
+    assert (dash_api_dir / "main.py").read_text(encoding="utf-8") == "# v3.1.0\n"
+    assert conv_file.read_text(encoding="utf-8") == '{"messages": ["important-owner-chat"]}'
+    assert model_file.read_bytes() == b"OWNER_GGUF_WEIGHTS"
+    assert "ODS_VERSION=3.1.0" in env_file.read_text(encoding="utf-8")
+
+
+def test_apply_initial_backup_move_failure_transitions_to_rolled_back_not_stuck_applying(
+    tmp_path, monkeypatch
+):
+    """If the initial backup move fails, status becomes rolled_back (never stuck at applying) and files survive."""
+    install_dir = tmp_path / "ods"
+    data_dir = install_dir / "data"
+    data_dir.mkdir(parents=True)
+
+    original_pe = _make_minimal_pe_bytes(b"INSTALLER_V300")
+    (install_dir / "ODS.exe").write_bytes(original_pe)
+    owner_db = data_dir / "state.json"
+    owner_db.write_text('{"ok": true}', encoding="utf-8")
+
+    monkeypatch.setattr(config, "INSTALL_DIR", str(install_dir))
+    monkeypatch.setattr(config, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(config, "WINDOWS_DESKTOP_PROFILE", True)
+    reset_native_updater_state("3.0.0")
+
+    zip_v310 = _make_zip_bytes({"ODS.exe": _make_minimal_pe_bytes(b"INSTALLER_V310")})
+    sha_v310 = hashlib.sha256(zip_v310).hexdigest()
+    with patch("native_updater.httpx.AsyncClient", lambda **kw: _FakeAsyncClient(zip_v310, **kw)):
+        asyncio.run(
+            stage_native_update(
+                target_version="3.1.0",
+                download_url="https://releases.open-dev-society.org/ods-3.1.0.zip",
+                expected_sha256=sha_v310,
+                current_version="3.0.0",
+            )
+        )
+
+    with patch("native_updater.shutil.move", side_effect=OSError("Injected backup move error")):
+        with pytest.raises(RuntimeError, match="automatically rolled back"):
+            apply_staged_update(install_dir)
+
+    state = get_native_updater_state()
+    assert state["status"] == "rolled_back"
+    assert "Injected backup move error" in (state["error"] or "")
+    assert (install_dir / "ODS.exe").read_bytes() == original_pe
+    assert owner_db.read_text(encoding="utf-8") == '{"ok": true}'

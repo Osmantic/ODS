@@ -79,12 +79,31 @@ _updater_lock = threading.Lock()
 _active_operation: str | None = None
 
 
-def get_updates_root() -> Path:
-    """Return the updates root directory under DATA_DIR or %LOCALAPPDATA%\\ODS."""
+PRESERVED_OWNER_ENTRIES = frozenset({"data", "models", "logs", ".env"})
+
+
+def _is_subpath(child: Path, parent: Path) -> bool:
+    """Return True if child resolves inside parent (inclusive)."""
+    try:
+        child.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def get_updates_root(app_dir: Path | None = None) -> Path:
+    """Return the updates root directory outside app_dir/INSTALL_DIR so swaps never move into themselves."""
     base = Path(config.DATA_DIR) if config.DATA_DIR else (Path.home() / "ods" / "data")
-    root = base / "updates"
-    root.mkdir(parents=True, exist_ok=True)
-    return root.resolve()
+    candidate = base / "updates"
+    install_root = (
+        app_dir.resolve()
+        if app_dir is not None
+        else (Path(config.INSTALL_DIR).resolve() if config.INSTALL_DIR else None)
+    )
+    if install_root is not None and _is_subpath(candidate, install_root):
+        candidate = install_root.parent / f".{install_root.name}-updates"
+    candidate.mkdir(parents=True, exist_ok=True)
+    return candidate.resolve()
 
 
 def get_native_updater_state(current_version: str | None = None) -> dict[str, Any]:
@@ -455,6 +474,36 @@ def _update_env_version_transactional(env_path: Path, target_version: str | None
         raise
 
 
+def _rollback_partial_apply(
+    app_dir: Path,
+    backup_dir: Path,
+    installed_entries: list[str],
+    moved_entries: list[str],
+    env_backups: list[tuple[Path, bytes]],
+) -> None:
+    """Restore moved application entries and original .env bytes without touching preserved owner data."""
+    for name in installed_entries:
+        target = app_dir / name
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target, ignore_errors=True)
+        elif target.exists() or target.is_symlink():
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+    for name in moved_entries:
+        src = backup_dir / name
+        dst = app_dir / name
+        if src.exists() and not dst.exists():
+            shutil.move(str(src), str(dst))
+    for env_path, orig_bytes in env_backups:
+        try:
+            if not env_path.exists() or env_path.read_bytes() != orig_bytes:
+                env_path.write_bytes(orig_bytes)
+        except OSError as exc:
+            logger.error("Failed restoring backup bytes for %s during rollback: %s", env_path, exc)
+
+
 def apply_staged_update(
     app_dir: Path,
     *,
@@ -480,51 +529,91 @@ def apply_staged_update(
         _updater_state.updated_at = time.time()
 
     try:
-        if not staged_dir.is_dir():
-            raise RuntimeError(f"Staged update directory does not exist: {staged_dir}")
+        try:
+            if not staged_dir.is_dir():
+                raise RuntimeError(f"Staged update directory does not exist: {staged_dir}")
 
-        version_file = staged_dir / ".version"
-        if version_file.is_file():
-            try:
-                manifest = json.loads(version_file.read_text(encoding="utf-8"))
-            except (OSError, ValueError, TypeError) as exc:
-                raise RuntimeError(f"Unreadable staged version manifest: {exc}") from exc
-            if (
-                manifest.get("version") != snap_target_version
-                or (snap_expected_sha256 and manifest.get("sha256") != snap_expected_sha256)
-            ):
-                raise RuntimeError(
-                    "Staged update manifest mismatch between staged directory, version, and SHA-256"
-                )
+            version_file = staged_dir / ".version"
+            if version_file.is_file():
+                try:
+                    manifest = json.loads(version_file.read_text(encoding="utf-8"))
+                except (OSError, ValueError, TypeError) as exc:
+                    raise RuntimeError(f"Unreadable staged version manifest: {exc}") from exc
+                if (
+                    manifest.get("version") != snap_target_version
+                    or (snap_expected_sha256 and manifest.get("sha256") != snap_expected_sha256)
+                ):
+                    raise RuntimeError(
+                        "Staged update manifest mismatch between staged directory, version, and SHA-256"
+                    )
 
-        # Validate application payload before touching active directory
-        if not validate_update_payload(staged_dir):
+            # Validate application payload before touching active directory
+            if not validate_update_payload(staged_dir):
+                raise RuntimeError("Update payload validation failed: missing or invalid ODS.exe binary")
+        except Exception as exc:
             with _updater_lock:
                 _updater_state.status = "failed"
-                _updater_state.error = "Update payload validation failed: missing or invalid ODS.exe binary"
+                _updater_state.error = str(exc)
                 _updater_state.updated_at = time.time()
-                raise RuntimeError(_updater_state.error)
+            if isinstance(exc, RuntimeError):
+                raise
+            raise RuntimeError(str(exc)) from exc
 
         app_dir = app_dir.resolve()
-        app_dir.parent.mkdir(parents=True, exist_ok=True)
-        backup_dir = get_updates_root() / f"backup-{snap_current_version}-{int(time.time() * 1000)}"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        preserved_names = set(PRESERVED_OWNER_ENTRIES)
+        if config.DATA_DIR:
+            data_dir_resolved = Path(config.DATA_DIR).resolve()
+            if data_dir_resolved != app_dir and _is_subpath(data_dir_resolved, app_dir):
+                rel_top = data_dir_resolved.relative_to(app_dir).parts[0].lower()
+                preserved_names.add(rel_top)
 
-        had_existing = app_dir.exists()
-        if had_existing:
-            shutil.move(str(app_dir), str(backup_dir))
-            with _updater_lock:
-                _updater_state.backup_dir = str(backup_dir)
+        updates_root = get_updates_root(app_dir)
+        backup_dir = updates_root / f"backup-{snap_current_version}-{int(time.time() * 1000)}"
+        moved_entries: list[str] = []
+        installed_entries: list[str] = []
+        env_backups: list[tuple[Path, bytes]] = []
 
         try:
-            shutil.copytree(str(staged_dir), str(app_dir))
+            backup_dir.mkdir(parents=True, exist_ok=True)
+
+            # Move only application entries out of app_dir; leave owner data/models/logs/.env untouched
+            for entry in list(app_dir.iterdir()):
+                if entry.name.lower() in preserved_names:
+                    continue
+                shutil.move(str(entry), str(backup_dir / entry.name))
+                moved_entries.append(entry.name)
+
+            with _updater_lock:
+                _updater_state.backup_dir = str(backup_dir)
+                _updater_state.updated_at = time.time()
+
+            # Copy application entries from staged_dir into app_dir
+            for entry in list(staged_dir.iterdir()):
+                if entry.name.lower() in preserved_names:
+                    continue
+                dst = app_dir / entry.name
+                if entry.is_dir():
+                    shutil.copytree(str(entry), str(dst))
+                else:
+                    shutil.copy2(str(entry), str(dst))
+                installed_entries.append(entry.name)
+
             if verify_callback is not None and not verify_callback(app_dir):
                 raise RuntimeError("Post-update health verification failed")
 
-            # Update ODS_VERSION in DATA_DIR/.env while preserving all owner settings
+            # Update ODS_VERSION in existing .env files (DATA_DIR/.env and INSTALL_DIR/.env)
+            env_candidates: list[Path] = []
             if config.DATA_DIR:
-                env_path = (Path(config.DATA_DIR) / ".env").resolve()
-                if env_path.is_file():
-                    _update_env_version_transactional(env_path, snap_target_version)
+                env_candidates.append((Path(config.DATA_DIR) / ".env").resolve())
+            env_candidates.append((app_dir / ".env").resolve())
+            seen_envs: set[Path] = set()
+            for env_path in env_candidates:
+                if env_path in seen_envs or not env_path.is_file():
+                    continue
+                seen_envs.add(env_path)
+                env_backups.append((env_path, env_path.read_bytes()))
+                _update_env_version_transactional(env_path, snap_target_version)
 
             with _updater_lock:
                 _updater_state.current_version = snap_target_version or snap_current_version
@@ -533,11 +622,7 @@ def apply_staged_update(
                 _updater_state.updated_at = time.time()
                 return _updater_state.to_dict()
         except Exception as exc:
-            # Automatic atomic rollback!
-            if app_dir.exists():
-                shutil.rmtree(app_dir, ignore_errors=True)
-            if had_existing and backup_dir.exists():
-                shutil.move(str(backup_dir), str(app_dir))
+            _rollback_partial_apply(app_dir, backup_dir, installed_entries, moved_entries, env_backups)
             with _updater_lock:
                 _updater_state.status = "rolled_back"
                 _updater_state.error = f"Update failed and was automatically rolled back: {exc}"
