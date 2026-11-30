@@ -502,22 +502,48 @@ def _verify_managed_process_executable(pid: int, expected_bin: Optional[Path] = 
             first_line = res.stdout.strip().splitlines()[0]
             if "llama-server" not in first_line.lower():
                 return False
-            if expected_bin and expected_bin.exists():
-                try:
-                    wmic_res = subprocess.run(
-                        ["wmic.exe", "process", "where", f"ProcessId={pid}", "get", "ExecutablePath", "/format:value"],
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                    )
+            if expected_bin is None or not expected_bin.exists():
+                return False
+
+            expected_norm = os.path.normcase(str(expected_bin.resolve()))
+            try:
+                pwsh_res = subprocess.run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').ExecutablePath",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if pwsh_res.returncode == 0 and pwsh_res.stdout and pwsh_res.stdout.strip():
+                    raw_exe = pwsh_res.stdout.strip().splitlines()[0].strip()
+                    if raw_exe:
+                        return os.path.normcase(str(Path(raw_exe).resolve())) == expected_norm
+            except Exception as pwsh_exc:
+                logger.debug("PowerShell CIM executable query failed for PID %d: %s", pid, pwsh_exc)
+
+            try:
+                wmic_res = subprocess.run(
+                    ["wmic.exe", "process", "where", f"ProcessId={pid}", "get", "ExecutablePath", "/format:value"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if wmic_res.returncode == 0 and wmic_res.stdout:
                     for line in wmic_res.stdout.splitlines():
                         if line.strip().startswith("ExecutablePath="):
                             raw_exe = line.split("=", 1)[1].strip()
                             if raw_exe:
-                                return Path(raw_exe).resolve() == expected_bin.resolve()
-                except Exception:
-                    pass
-            return True
+                                return os.path.normcase(str(Path(raw_exe).resolve())) == expected_norm
+            except Exception as wmic_exc:
+                logger.debug("wmic executable query failed for PID %d: %s", pid, wmic_exc)
+
+            # Fail closed when executable ownership cannot be verified
+            return False
         except Exception as exc:
             logger.debug("Process verification failed for PID %d: %s", pid, exc)
             return False
@@ -534,7 +560,8 @@ def stop_managed_native_llama_server(expected_bin: Optional[Path] = None) -> Non
     pid = _read_managed_llama_pid()
     if not pid:
         return
-    if _verify_managed_process_executable(pid, expected_bin):
+    target_bin = expected_bin or find_llama_server_binary()
+    if _verify_managed_process_executable(pid, target_bin):
         try:
             if sys.platform == "win32":
                 subprocess.run(
@@ -650,27 +677,33 @@ def restart_native_llama_server(
             )
             if ctx > 4096:
                 logger.info("Retrying native llama-server with safe baseline context 4096...")
-                # Sync .env CTX_SIZE to 4096 so restarts agree
-                try:
-                    for base_dir in (config.INSTALL_DIR, config.DATA_DIR):
-                        if base_dir:
-                            env_f = Path(base_dir) / ".env"
-                            if env_f.is_file():
-                                lines = []
-                                for line in env_f.read_text(encoding="utf-8").splitlines():
-                                    if line.strip().startswith("CTX_SIZE="):
-                                        lines.append("CTX_SIZE=4096")
-                                    else:
-                                        lines.append(line)
-                                env_f.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                except Exception as env_exc:
-                    logger.debug("Failed updating CTX_SIZE in .env: %s", env_exc)
-                return restart_native_llama_server(
+                fallback_ok = restart_native_llama_server(
                     model_path=target_model,
                     context_length=4096,
                     alias=alias,
                     timeout_seconds=timeout_seconds,
                 )
+                if fallback_ok:
+                    # Sync .env CTX_SIZE to 4096 only after the fallback retry proves healthy
+                    seen_env_paths: set[Path] = set()
+                    try:
+                        for base_dir in (config.INSTALL_DIR, config.DATA_DIR):
+                            if not base_dir:
+                                continue
+                            env_f = (Path(base_dir) / ".env").resolve()
+                            if env_f in seen_env_paths or not env_f.is_file():
+                                continue
+                            seen_env_paths.add(env_f)
+                            lines = []
+                            for line in env_f.read_text(encoding="utf-8").splitlines():
+                                if line.strip().startswith("CTX_SIZE="):
+                                    lines.append("CTX_SIZE=4096")
+                                else:
+                                    lines.append(line)
+                            env_f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                    except Exception as env_exc:
+                        logger.debug("Failed updating CTX_SIZE in .env: %s", env_exc)
+                return fallback_ok
             return False
 
         try:

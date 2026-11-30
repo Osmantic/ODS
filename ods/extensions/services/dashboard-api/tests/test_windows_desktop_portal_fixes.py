@@ -941,4 +941,199 @@ def test_activate_model_successful_restart_updates_install_and_data_env(monkeypa
     assert saved["ggufFile"] == "new-model.gguf"
 
 
+def test_verify_managed_process_executable_fails_closed_without_matching_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify _verify_managed_process_executable fails closed on missing, failed, empty, or mismatched exe paths."""
+    fake_bin = tmp_path / "runtimes" / "llama" / "llama-server.exe"
+    fake_bin.parent.mkdir(parents=True)
+    fake_bin.write_text("binary", encoding="utf-8")
+    foreign_bin = tmp_path / "other" / "llama-server.exe"
+    foreign_bin.parent.mkdir(parents=True)
+    foreign_bin.write_text("foreign", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(native_llm, "_read_managed_llama_pid", lambda: 1234)
+    monkeypatch.setattr(native_llm, "_clear_managed_llama_pid", lambda: None)
+
+    def _tasklist_match() -> MagicMock:
+        return MagicMock(returncode=0, stdout='"llama-server.exe","1234","Console","1","12,000 K"\n')
+
+    # Case 1: Both powershell.exe and wmic.exe are missing (FileNotFoundError)
+    killed: list[list[str]] = []
+
+    def run_missing_tools(args: list[str], **kwargs):
+        exe = args[0].lower()
+        if exe == "tasklist.exe":
+            return _tasklist_match()
+        if exe in ("powershell.exe", "wmic.exe"):
+            raise FileNotFoundError(exe)
+        if exe == "taskkill.exe":
+            killed.append(args)
+            return MagicMock(returncode=0)
+        raise AssertionError(f"Unexpected command: {args}")
+
+    monkeypatch.setattr("subprocess.run", run_missing_tools)
+    assert native_llm._verify_managed_process_executable(1234, fake_bin) is False
+    native_llm.stop_managed_native_llama_server(fake_bin)
+    assert killed == []
+
+    # Case 2: Both executable-path queries return nonzero exit codes
+    def run_failed_queries(args: list[str], **kwargs):
+        exe = args[0].lower()
+        if exe == "tasklist.exe":
+            return _tasklist_match()
+        if exe in ("powershell.exe", "wmic.exe"):
+            return MagicMock(returncode=1, stdout="", stderr="access denied")
+        if exe == "taskkill.exe":
+            killed.append(args)
+            return MagicMock(returncode=0)
+        raise AssertionError(f"Unexpected command: {args}")
+
+    monkeypatch.setattr("subprocess.run", run_failed_queries)
+    assert native_llm._verify_managed_process_executable(1234, fake_bin) is False
+    native_llm.stop_managed_native_llama_server(fake_bin)
+    assert killed == []
+
+    # Case 3: Executable-path queries succeed with empty paths
+    def run_empty_paths(args: list[str], **kwargs):
+        exe = args[0].lower()
+        if exe == "tasklist.exe":
+            return _tasklist_match()
+        if exe == "powershell.exe":
+            return MagicMock(returncode=0, stdout="   \n")
+        if exe == "wmic.exe":
+            return MagicMock(returncode=0, stdout="ExecutablePath=\n\n")
+        if exe == "taskkill.exe":
+            killed.append(args)
+            return MagicMock(returncode=0)
+        raise AssertionError(f"Unexpected command: {args}")
+
+    monkeypatch.setattr("subprocess.run", run_empty_paths)
+    assert native_llm._verify_managed_process_executable(1234, fake_bin) is False
+    native_llm.stop_managed_native_llama_server(fake_bin)
+    assert killed == []
+
+    # Case 4: Mismatched executable path (foreign binary on disk) fails closed
+    def run_mismatched_path(args: list[str], **kwargs):
+        exe = args[0].lower()
+        if exe == "tasklist.exe":
+            return _tasklist_match()
+        if exe == "powershell.exe":
+            return MagicMock(returncode=0, stdout=f"{foreign_bin}\n")
+        if exe == "taskkill.exe":
+            killed.append(args)
+            return MagicMock(returncode=0)
+        raise AssertionError(f"Unexpected command: {args}")
+
+    monkeypatch.setattr("subprocess.run", run_mismatched_path)
+    assert native_llm._verify_managed_process_executable(1234, fake_bin) is False
+    native_llm.stop_managed_native_llama_server(fake_bin)
+    assert killed == []
+
+    # Case 5: Exact matching executable path verifies and permits termination
+    def run_matching_path(args: list[str], **kwargs):
+        exe = args[0].lower()
+        if exe == "tasklist.exe":
+            return _tasklist_match()
+        if exe == "powershell.exe":
+            return MagicMock(returncode=0, stdout=f"{fake_bin}\n")
+        if exe == "taskkill.exe":
+            killed.append(args)
+            return MagicMock(returncode=0)
+        raise AssertionError(f"Unexpected command: {args}")
+
+    monkeypatch.setattr("subprocess.run", run_matching_path)
+    assert native_llm._verify_managed_process_executable(1234, fake_bin) is True
+    native_llm.stop_managed_native_llama_server(fake_bin)
+    assert killed == [["taskkill.exe", "/F", "/PID", "1234"]]
+
+
+def test_restart_native_llama_server_two_failed_attempts_preserve_env_ctx_size(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify fallback retry preserves INSTALL_DIR and DATA_DIR .env files byte-for-byte when both launches fail."""
+    install_dir = tmp_path / "install"
+    data_dir = tmp_path / "data"
+    install_dir.mkdir()
+    data_dir.mkdir()
+
+    install_env = install_dir / ".env"
+    data_env = data_dir / ".env"
+    install_initial = "CTX_SIZE=16384\nLLAMA_PORT=8085\nINSTALL_KEEP=yes\n"
+    data_initial = "CTX_SIZE=16384\nLLAMA_PORT=8085\nDATA_KEEP=yes\n"
+    install_env.write_bytes(install_initial.encode("utf-8"))
+    data_env.write_bytes(data_initial.encode("utf-8"))
+    orig_install_bytes = install_env.read_bytes()
+    orig_data_bytes = data_env.read_bytes()
+
+    fake_bin = install_dir / "llama-server.exe"
+    fake_bin.write_text("binary", encoding="utf-8")
+    fake_model = install_dir / "model.gguf"
+    fake_model.write_text("weights", encoding="utf-8")
+
+    monkeypatch.setattr(config, "INSTALL_DIR", str(install_dir))
+    monkeypatch.setattr(config, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(native_llm, "find_llama_server_binary", lambda: fake_bin)
+    monkeypatch.setattr(
+        native_llm,
+        "read_windows_user_gpu_preference",
+        lambda: {"mode": "high_performance", "preferenceCode": 2, "preferDiscreteGpu": True},
+    )
+    monkeypatch.setattr(native_llm, "stop_managed_native_llama_server", lambda *a, **kw: None)
+
+    attempts: list[list[str]] = []
+
+    def fake_popen_both_fail(cmd: list[str], **kwargs):
+        attempts.append(cmd)
+        mock_proc = MagicMock()
+        mock_proc.pid = 5000 + len(attempts)
+        mock_proc.poll.return_value = 1
+        return mock_proc
+
+    monkeypatch.setattr("subprocess.Popen", fake_popen_both_fail)
+
+    ok = native_llm.restart_native_llama_server(fake_model, context_length=16384, alias="test-alias", timeout_seconds=1.0)
+    assert ok is False
+    assert len(attempts) == 2
+    assert attempts[0][attempts[0].index("-c") + 1] == "16384"
+    assert attempts[1][attempts[1].index("-c") + 1] == "4096"
+
+    # Both .env files must remain byte-for-byte identical when fallback also fails
+    assert install_env.read_bytes() == orig_install_bytes
+    assert data_env.read_bytes() == orig_data_bytes
+
+    # Now verify that when the second attempt (4096) succeeds, both .env files update CTX_SIZE=4096
+    attempts.clear()
+
+    def fake_popen_second_succeeds(cmd: list[str], **kwargs):
+        attempts.append(cmd)
+        mock_proc = MagicMock()
+        mock_proc.pid = 6000 + len(attempts)
+        mock_proc.poll.return_value = 1 if len(attempts) == 1 else None
+        return mock_proc
+
+    class FakeHealthClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def get(self, url, **kwargs):
+            return MagicMock(status_code=200)
+
+    monkeypatch.setattr("subprocess.Popen", fake_popen_second_succeeds)
+    monkeypatch.setattr("httpx.Client", FakeHealthClient)
+
+    ok_retry = native_llm.restart_native_llama_server(fake_model, context_length=16384, alias="test-alias", timeout_seconds=1.0)
+    assert ok_retry is True
+    assert len(attempts) == 2
+    assert "CTX_SIZE=4096" in install_env.read_text(encoding="utf-8").splitlines()
+    assert "INSTALL_KEEP=yes" in install_env.read_text(encoding="utf-8").splitlines()
+    assert "CTX_SIZE=4096" in data_env.read_text(encoding="utf-8").splitlines()
+    assert "DATA_KEEP=yes" in data_env.read_text(encoding="utf-8").splitlines()
 
