@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Download, Plus, Send, Square, Trash2 } from 'lucide-react'
 import PortalStreamingText from './PortalStreamingText'
 import { usePixelSendKey, shouldSendMessage } from '../lib/usePixelSendKey'
@@ -24,6 +24,19 @@ function download(name, type, text) {
   link.remove()
   URL.revokeObjectURL(url)
 }
+
+// One saved message. Memoized: a streamed token changes only the last
+// answer, so a long chat does not re-render every earlier answer's Markdown.
+const Message = memo(function Message({ role, content, active }) {
+  return (
+    <article className="mb-4" aria-label={role === 'user' ? 'You' : 'ODS'}>
+      <p className="text-xs font-semibold text-theme-text-muted mb-1">{role === 'user' ? 'You' : 'ODS'}</p>
+      {role === 'user'
+        ? <p className="whitespace-pre-wrap">{content}</p>
+        : <PortalStreamingText active={active}>{content}</PortalStreamingText>}
+    </article>
+  )
+})
 
 // Polls /api/local-chat/status one request at a time (no pile-up), bounded
 // by a timeout, and stops polling once the model is ready.
@@ -174,12 +187,8 @@ export default function LocalChat() {
       <div className="flex-1 overflow-y-auto px-4 py-4" role="log" aria-live="polite" aria-label="Messages">
         {!current.messages.length && <p className="text-theme-text-muted text-sm">Ask anything. Your chats stay on this PC.</p>}
         {current.messages.map((message, index) => (
-          <article key={index} className="mb-4" aria-label={message.role === 'user' ? 'You' : 'ODS'}>
-            <p className="text-xs font-semibold text-theme-text-muted mb-1">{message.role === 'user' ? 'You' : 'ODS'}</p>
-            {message.role === 'user'
-              ? <p className="whitespace-pre-wrap">{message.content}</p>
-              : <PortalStreamingText active={streaming && index === current.messages.length - 1}>{message.content}</PortalStreamingText>}
-          </article>
+          <Message key={index} role={message.role} content={message.content}
+            active={streaming && index === current.messages.length - 1} />
         ))}
         <div ref={endRef} />
       </div>

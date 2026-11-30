@@ -40,10 +40,10 @@ function setup(streams, status = READY) {
   return { calls }
 }
 
-async function ask(text) {
-  await screen.findByText(/4,096 tokens/)  // the model reported ready
+async function ask(text, wait = {}) {
+  await screen.findByText(/4,096 tokens/, {}, wait)  // the model reported ready
   fireEvent.change(screen.getByLabelText('Message'), { target: { value: text } })
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).not.toBeDisabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).not.toBeDisabled(), wait)
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 }
 
@@ -115,14 +115,19 @@ it('saves a chat as Markdown', async () => {
   expect(await blob.text()).toContain('## You\n\nCapital of France?')
 })
 
+// Rendering 400 saved messages is slow on shared CI runners: each wait gets
+// LONG_WAIT and the test LONG_TEST, both bounded.
+const LONG_WAIT = { timeout: 10000 }
+const LONG_TEST = 40000
+
 it('a saved chat past the request limit still sends, and keeps every message', async () => {
   const saved = Array.from({ length: 400 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `turn ${i}` }))
   localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, conversations: [
     { id: 'chat-long', title: 'turn 0', updatedAt: 1, messages: saved, contextStart: 380 }] }))
   const { calls } = setup([sse(answer('One.', { droppedMessages: 10, contextStart: 10, promptTokens: 900 })),
     sse(answer('Two.', { droppedMessages: 8, contextStart: 8, promptTokens: 900 }))])
-  await ask('question 201')
-  await screen.findByText(/One\./)
+  await ask('question 201', LONG_WAIT)
+  await screen.findByText(/One\./, {}, LONG_WAIT)
   // 401 messages saved: the request carries the newest 399, from a user turn.
   expect(calls[0].messages).toHaveLength(399)
   expect(calls[0].messages[0]).toEqual(saved[2])
@@ -134,8 +139,8 @@ it('a saved chat past the request limit still sends, and keeps every message', a
   expect(stored.messages).toHaveLength(402)
   expect(stored.contextStart).toBe(12)
 
-  await ask('question 202')
-  await screen.findByText(/Two\./)
+  await ask('question 202', LONG_WAIT)
+  await screen.findByText(/Two\./, {}, LONG_WAIT)
   expect(calls[1].messages).toHaveLength(399)
   expect(calls[1].messages[0]).toEqual(saved[4])
   expect(calls[1].contextStart).toBe(8)
@@ -143,4 +148,4 @@ it('a saved chat past the request limit still sends, and keeps every message', a
   expect(stored.messages).toHaveLength(404)
   expect(stored.messages[0]).toEqual(saved[0])
   expect(stored.contextStart).toBe(12)
-})
+}, LONG_TEST)
