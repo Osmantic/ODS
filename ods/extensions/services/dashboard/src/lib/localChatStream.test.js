@@ -1,10 +1,11 @@
-import { parseSse, streamLocalChat } from './localChatStream'
+import { MAX_REQUEST_MESSAGES, parseSse, requestWindow, streamLocalChat } from './localChatStream'
 
-export function sseResponse(chunks, { ok = true, json } = {}) {
+export function sseResponse(chunks, { ok = true, json, status = ok ? 200 : 500 } = {}) {
   const encoder = new TextEncoder()
   let index = 0
   return {
     ok,
+    status,
     json: async () => json,
     body: ok ? { getReader: () => ({ read: async () => index < chunks.length
       ? { value: typeof chunks[index] === 'string' ? encoder.encode(chunks[index++]) : chunks[index++], done: false }
@@ -69,6 +70,13 @@ describe('streamLocalChat', () => {
     expect(result.error.code).toBe('model_unavailable')
   })
 
+  it('a refused request (HTTP 422) does not blame the model', async () => {
+    const result = await streamLocalChat({ messages: [],
+      fetchImpl: async () => sseResponse([], { ok: false, status: 422, json: { detail: [{ type: 'too_long' }] } }) })
+    expect(result.error.code).toBe('request_rejected')
+    expect(result.error.message).not.toMatch(/Restart ODS/)
+  })
+
   it('reports an error event that arrives mid-answer', async () => {
     const fetchImpl = async () => sseResponse(['data: {"choices":[{"delta":{"content":"par"}}]}\n\n',
       'data: {"error":{"code":"model_unavailable","message":"Restart ODS."}}\n\ndata: [DONE]\n\n'])
@@ -76,5 +84,35 @@ describe('streamLocalChat', () => {
     const result = await streamLocalChat({ messages: [], fetchImpl, onText: piece => pieces.push(piece) })
     expect(pieces).toEqual(['par'])
     expect(result.error).toEqual({ code: 'model_unavailable', message: 'Restart ODS.' })
+  })
+})
+
+// A chat of `turns` completed turns, then one new question.
+const chat = turns => [
+  ...Array.from({ length: turns * 2 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `m${i}` })),
+  { role: 'user', content: 'next' },
+]
+
+describe('requestWindow', () => {
+  it('sends a chat within the limit whole, with its context start', () => {
+    const messages = chat(3)
+    expect(requestWindow(messages, 2)).toEqual({ offset: 0, messages, contextStart: 2 })
+    expect(requestWindow(messages, null).contextStart).toBe(undefined)
+  })
+
+  it('sends the newest messages of a long chat, starting at a user turn', () => {
+    const messages = chat(200)  // 401 messages
+    const sent = requestWindow(messages, 380)
+    expect(sent.messages.length).toBeLessThanOrEqual(MAX_REQUEST_MESSAGES)
+    expect(sent.messages[0].role).toBe('user')
+    expect(sent.messages.at(-1)).toEqual({ role: 'user', content: 'next' })
+    expect(sent.messages).toEqual(messages.slice(sent.offset))
+    expect(sent.contextStart).toBe(380 - sent.offset)
+  })
+
+  it('drops a saved context start that falls before the part sent', () => {
+    const sent = requestWindow(chat(250), 10)
+    expect(sent.offset).toBeGreaterThan(10)
+    expect(sent.contextStart).toBe(undefined)
   })
 })

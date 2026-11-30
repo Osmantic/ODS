@@ -21,9 +21,28 @@ export function parseSse(buffer) {
   return { events, rest }
 }
 
+// The most messages one request may carry (LocalChatRequest in local_chat.py).
+export const MAX_REQUEST_MESSAGES = 400
+
+// Pure: the part of a saved chat that one request carries. A longer chat
+// sends its most recent messages, starting at a user turn so no answer is
+// orphaned; the whole chat stays saved. contextStart is an offset into the
+// saved chat and comes back as an offset into the part sent. Add `offset`
+// to the server's answer to turn it back into a saved-chat offset.
+export function requestWindow(messages, contextStart, limit = MAX_REQUEST_MESSAGES) {
+  let offset = Math.max(0, messages.length - limit)
+  while (offset < messages.length - 1 && messages[offset].role !== 'user') offset += 1
+  const sentStart = Number.isInteger(contextStart) && contextStart >= offset ? contextStart - offset : undefined
+  return { offset, messages: messages.slice(offset), contextStart: sentStart }
+}
+
 const FALLBACK = { code: 'model_unavailable', message: 'The local model is not answering. Restart ODS and try again.' }
+// FastAPI's validation answer: the request itself was refused, the model was
+// never asked, so restarting it would not help.
+const REJECTED = { code: 'request_rejected', message: 'ODS could not send this message. Shorten it, or start a new chat.' }
 
 async function errorFrom(response) {
+  if (response.status === 422) return REJECTED
   try {
     const body = await response.json()
     if (body?.error?.code && body?.error?.message) return body.error

@@ -249,3 +249,19 @@ def test_requests_need_the_dashboard_key(setup):
     install, _ = setup
     client, _ = install(FakeLlama())
     assert client.get("/api/local-chat/status").status_code == 401
+
+
+def test_a_request_holds_at_most_400_messages(setup):
+    # The dashboard sends a long saved chat's newest messages within this
+    # limit (requestWindow in localChatStream.js); one more is refused
+    # before llama-server is asked.
+    install, _ = setup
+    client, fake = install(FakeLlama(n_ctx=65536))
+
+    def chat(count):
+        return [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(count)]
+
+    assert client.post("/api/local-chat/stream", headers=AUTH, json={"messages": chat(399)}).status_code == 200
+    asked = len(fake.requests)
+    response = client.post("/api/local-chat/stream", headers=AUTH, json={"messages": chat(401)})
+    assert response.status_code == 422 and len(fake.requests) == asked

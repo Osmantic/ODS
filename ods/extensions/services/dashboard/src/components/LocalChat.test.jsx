@@ -114,3 +114,33 @@ it('saves a chat as Markdown', async () => {
   const blob = created.mock.calls[0][0]
   expect(await blob.text()).toContain('## You\n\nCapital of France?')
 })
+
+it('a saved chat past the request limit still sends, and keeps every message', async () => {
+  const saved = Array.from({ length: 400 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `turn ${i}` }))
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, conversations: [
+    { id: 'chat-long', title: 'turn 0', updatedAt: 1, messages: saved, contextStart: 380 }] }))
+  const { calls } = setup([sse(answer('One.', { droppedMessages: 10, contextStart: 10, promptTokens: 900 })),
+    sse(answer('Two.', { droppedMessages: 8, contextStart: 8, promptTokens: 900 }))])
+  await ask('question 201')
+  await screen.findByText(/One\./)
+  // 401 messages saved: the request carries the newest 399, from a user turn.
+  expect(calls[0].messages).toHaveLength(399)
+  expect(calls[0].messages[0]).toEqual(saved[2])
+  expect(calls[0].messages.at(-1)).toEqual({ role: 'user', content: 'question 201' })
+  expect(calls[0].contextStart).toBe(378)
+  // The server's offset is into the request; the note counts the whole chat.
+  expect(screen.getByRole('note')).toHaveTextContent('12 earlier messages are still saved here')
+  let stored = JSON.parse(localStorage.getItem(STORAGE_KEY)).conversations[0]
+  expect(stored.messages).toHaveLength(402)
+  expect(stored.contextStart).toBe(12)
+
+  await ask('question 202')
+  await screen.findByText(/Two\./)
+  expect(calls[1].messages).toHaveLength(399)
+  expect(calls[1].messages[0]).toEqual(saved[4])
+  expect(calls[1].contextStart).toBe(8)
+  stored = JSON.parse(localStorage.getItem(STORAGE_KEY)).conversations[0]
+  expect(stored.messages).toHaveLength(404)
+  expect(stored.messages[0]).toEqual(saved[0])
+  expect(stored.contextStart).toBe(12)
+})

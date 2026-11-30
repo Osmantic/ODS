@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Download, Plus, Send, Square, Trash2 } from 'lucide-react'
 import PortalStreamingText from './PortalStreamingText'
 import { usePixelSendKey, shouldSendMessage } from '../lib/usePixelSendKey'
-import { streamLocalChat } from '../lib/localChatStream'
+import { requestWindow, streamLocalChat } from '../lib/localChatStream'
 import {
   exportFileName, exportJson, exportMarkdown, loadConversations, newConversation, saveConversations, upsertConversation,
 } from '../lib/localChatStore'
@@ -95,10 +95,14 @@ export default function LocalChat() {
     abortRef.current = controller
     let contextStart = asked.contextStart
     let failure = null
+    const sent = requestWindow(history, asked.contextStart)
     try {
       const result = await streamLocalChat({
-        messages: history, contextStart: asked.contextStart, signal: controller.signal,
-        onContext: note => { contextStart = note.contextStart; setDropped(note.droppedMessages || 0) },
+        messages: sent.messages, contextStart: sent.contextStart, signal: controller.signal,
+        onContext: note => {
+          contextStart = Number.isInteger(note.contextStart) ? note.contextStart + sent.offset : null
+          setDropped((note.droppedMessages || 0) + sent.offset)
+        },
         onText: piece => {
           answer += piece
           setCurrent({ ...asked, messages: [...history, { role: 'assistant', content: answer }] })
