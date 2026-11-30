@@ -143,6 +143,7 @@ tests/test-macos-env-schema.sh
 tests/test-macos-host-agent-orphan.sh
 tests/test-macos-installer-log-safety.sh
 tests/test-macos-intel-preflight-blocker.sh
+tests/test-preflight-wsl-memory-advice.sh
 tests/test-macos-lean-feature-selection.sh
 tests/test-macos-native-llama-port.sh
 tests/test-macos-native-llama-stale-pid.sh
