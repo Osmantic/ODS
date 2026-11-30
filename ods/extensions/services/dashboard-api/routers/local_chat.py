@@ -207,6 +207,10 @@ async def local_chat_stream(body: LocalChatRequest, request: Request):
             if buffered:
                 done_seen = done_seen or buffered.rstrip(b"\r\n") == b"data: [DONE]"
                 yield bytes(buffered) + b"\n"
+            if not done_seen:
+                # llama-server closed the stream before its [DONE]: the answer
+                # is cut short, so it must not look like a finished one.
+                yield _error_event("upstream_error")
         except _ClientDisconnected:
             return  # Closing the upstream response stops generation.
         except httpx.HTTPError:

@@ -208,6 +208,27 @@ def test_a_dropped_connection_mid_answer_ends_with_an_error_event(setup):
     assert "par" in response.text and '"model_unavailable"' in blocks[-2] and blocks[-1] == "data: [DONE]"
 
 
+def test_an_answer_that_ends_without_done_is_reported_as_incomplete(setup):
+    install, _ = setup
+    client, _ = install(FakeLlama(chat_lines=['data: {"choices":[{"delta":{"content":"partial"}}]}']))
+    response = client.post("/api/local-chat/stream", headers=AUTH,
+                           json={"messages": [{"role": "user", "content": "hi"}]})
+    blocks = events(response.text)
+    assert response.status_code == 200 and "partial" in response.text
+    assert '"upstream_error"' in blocks[-2] and blocks[-1] == "data: [DONE]"
+    assert sum(block == "data: [DONE]" for block in blocks) == 1
+
+
+def test_a_complete_answer_has_no_error_event(setup):
+    install, _ = setup
+    client, _ = install(FakeLlama())
+    response = client.post("/api/local-chat/stream", headers=AUTH,
+                           json={"messages": [{"role": "user", "content": "hi"}]})
+    blocks = events(response.text)
+    assert '"error"' not in response.text and blocks[-1] == "data: [DONE]"
+    assert sum(block == "data: [DONE]" for block in blocks) == 1
+
+
 def test_an_oversized_stream_line_is_cut_off(setup):
     install, _ = setup
     client, _ = install(FakeLlama(chat_lines=["data: " + "x" * (local_chat._MAX_SSE_LINE_BYTES + 10)]))
