@@ -234,13 +234,92 @@ try {
     Assert-True ($stopped -notcontains $foreignPid) "Process loop does not terminate foreign process with stale recycled PID"
     Assert-True ($stopped -notcontains $foreignLlamaPid) "Process loop does not terminate unrelated llama-server outside install directories"
 
-    # 7. Test standalone uninstaller with -RemoveAllData
+    # 7. Test zero-GPU (CPU only) and single-integrated-GPU adapter array normalization
+    $zeroGpuInstallDir = Join-Path $tmpRoot 'zero-gpu-home'
+    $zeroGpuAppDataDir = Join-Path $tmpRoot 'zero-gpu-appdata'
+    $zeroGpuReport = & $installerScript `
+        -InstallDir $zeroGpuInstallDir `
+        -LocalAppDataDir $zeroGpuAppDataDir `
+        -MockGpus @() `
+        -MockGpuRegistry @{} `
+        -MockUninstallRegistry @{} `
+        -SkipNetworkDownloads `
+        -SkipServiceStart `
+        -SkipShortcuts
+    Assert-True ($zeroGpuReport.installed -eq $true) "Installer succeeds with zero GPU adapters (CPU-only)"
+    Assert-True ($zeroGpuReport.gpuSelection.GpuInfo.Backend -eq 'none') "Zero-GPU install selects CPU backend"
+    Assert-True ($zeroGpuReport.llamaQualification.GpuLayers -eq 0) "Zero-GPU install qualifies ngl=0"
+
+    $singleGpuInstallDir = Join-Path $tmpRoot 'single-gpu-home'
+    $singleGpuAppDataDir = Join-Path $tmpRoot 'single-gpu-appdata'
+    $singleIntegratedGpu = @(
+        [pscustomobject]@{ Name = 'Intel(R) UHD Graphics'; Backend = 'intel'; VramMB = 2048; DriverVersion = '31.0.101'; IsDiscrete = $false }
+    )
+    $singleGpuReport = & $installerScript `
+        -InstallDir $singleGpuInstallDir `
+        -LocalAppDataDir $singleGpuAppDataDir `
+        -MockGpus $singleIntegratedGpu `
+        -MockGpuRegistry @{} `
+        -MockUninstallRegistry @{} `
+        -SkipNetworkDownloads `
+        -SkipServiceStart `
+        -SkipShortcuts
+    Assert-True ($singleGpuReport.installed -eq $true) "Installer succeeds cleanly with a single integrated GPU adapter (no scalar Count error)"
+    Assert-True ($singleGpuReport.gpuSelection.GpuInfo.Name -eq 'Intel(R) UHD Graphics') "Single-GPU install retains Intel(R) UHD Graphics selection"
+
+    # 8. Test real installer shortcut generation with custom space-containing install/appdata paths and nondefault ports
+    $spaceInstallDir = Join-Path $tmpRoot 'My Custom ODS Install'
+    $spaceAppDataDir = Join-Path $tmpRoot 'My Custom AppData'
+    $shortcutOutDir = Join-Path $tmpRoot 'Shortcuts Out'
+    New-Item -ItemType Directory -Path (Join-Path $spaceAppDataDir 'app\current') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $spaceAppDataDir 'app\current\ODS.exe') -Value 'MZ-ODS-STUB' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $spaceAppDataDir 'uninstall-ods.ps1') -Value '# stub uninstaller' -Encoding UTF8
+
+    $shortcutReport = & $installerScript `
+        -InstallDir $spaceInstallDir `
+        -LocalAppDataDir $spaceAppDataDir `
+        -DashboardPort 3901 `
+        -LlamaPort 8985 `
+        -ShortcutOutputDir $shortcutOutDir `
+        -MockGpus $mockGpus `
+        -MockGpuRegistry @{} `
+        -MockUninstallRegistry @{} `
+        -SkipNetworkDownloads `
+        -SkipServiceStart
+
+    $odsLnk = Join-Path $shortcutOutDir 'ODS.lnk'
+    $uninstLnk = Join-Path $shortcutOutDir 'Uninstall ODS.lnk'
+    Assert-True ($shortcutReport.installed -eq $true) "Installer completes when generating real shortcuts into ShortcutOutputDir"
+    Assert-True (Test-Path -LiteralPath $odsLnk -PathType Leaf) "Installer generates ODS.lnk"
+    Assert-True (Test-Path -LiteralPath $uninstLnk -PathType Leaf) "Installer generates Uninstall ODS.lnk"
+
+    $wsh = New-Object -ComObject WScript.Shell
+    try {
+        $readOdsLnk = $wsh.CreateShortcut($odsLnk)
+        $readUninstLnk = $wsh.CreateShortcut($uninstLnk)
+        $resolvedSpaceInstall = [IO.Path]::GetFullPath($spaceInstallDir)
+        $resolvedSpaceAppData = [IO.Path]::GetFullPath($spaceAppDataDir)
+        Assert-True ($readOdsLnk.Arguments -match [regex]::Escape("--install-dir=`"$resolvedSpaceInstall`"")) "Generated ODS.lnk passes quoted --install-dir with spaces"
+        Assert-True ($readOdsLnk.Arguments -match [regex]::Escape("--appdata-dir=`"$resolvedSpaceAppData`"")) "Generated ODS.lnk passes quoted --appdata-dir with spaces"
+        Assert-True ($readOdsLnk.Arguments -match '--dashboard-port=3901') "Generated ODS.lnk passes custom --dashboard-port=3901"
+        Assert-True ($readOdsLnk.Arguments -match '--llama-port=8985') "Generated ODS.lnk passes custom --llama-port=8985"
+        Assert-True ($readUninstLnk.Arguments -match [regex]::Escape("-InstallDir `"$resolvedSpaceInstall`"")) "Generated Uninstall ODS.lnk passes quoted -InstallDir with spaces"
+        Assert-True ($readUninstLnk.Arguments -match [regex]::Escape("-LocalAppDataDir `"$resolvedSpaceAppData`"")) "Generated Uninstall ODS.lnk passes quoted -LocalAppDataDir with spaces"
+    } finally {
+        $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($wsh)
+    }
+
+    # 9. Test standalone uninstaller with -RemoveAllData
     & $uninstallerScript -InstallDir $installDir -LocalAppDataDir $appDataDir -RemoveAllData -Quiet
 
     Assert-True (-not (Test-Path -LiteralPath $installDir)) "Standalone uninstaller -RemoveAllData removes installDir completely"
 } finally {
     if (Test-Path -LiteralPath $tmpRoot) {
-        Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+        try {
+            Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+        } catch {
+            # Ignore cleanup races on temp directories after all assertions complete
+        }
     }
 }
 

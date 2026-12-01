@@ -50,7 +50,9 @@ param(
 
     [switch]$SkipServiceStart,
 
-    [switch]$SkipShortcuts
+    [switch]$SkipShortcuts,
+
+    [string]$ShortcutOutputDir = ''
 )
 
 Set-StrictMode -Version Latest
@@ -180,6 +182,7 @@ $detectedGpus = if ($null -ne $MockGpus) {
         @()
     }
 }
+$detectedGpus = @($detectedGpus | Where-Object { $null -ne $_ })
 
 $discreteCandidates = @($detectedGpus | Where-Object { $_.IsDiscrete })
 $primaryGpuInfo = if ($discreteCandidates.Count -gt 0) {
@@ -368,14 +371,16 @@ if ($SkipNetworkDownloads -and -not (Test-Path -LiteralPath $llamaExePath)) {
 }
 
 $synthDevices = @(
-    foreach ($idx in 0..($detectedGpus.Count - 1)) {
-        $g = $detectedGpus[$idx]
-        $prefix = if ($g.Backend -eq 'nvidia') { "CUDA$idx" } else { "Vulkan$idx" }
-        [pscustomobject]@{
-            Name        = $prefix
-            Description = [string]$g.Name
-            TotalMiB    = [long]$g.VramMB
-            FreeMiB     = [long]$g.VramMB
+    if ($detectedGpus.Count -gt 0) {
+        foreach ($idx in 0..($detectedGpus.Count - 1)) {
+            $g = $detectedGpus[$idx]
+            $prefix = if ($g.Backend -eq 'nvidia') { "CUDA$idx" } else { "Vulkan$idx" }
+            [pscustomobject]@{
+                Name        = $prefix
+                Description = [string]$g.Name
+                TotalMiB    = [long]$g.VramMB
+                FreeMiB     = [long]$g.VramMB
+            }
         }
     }
 )
@@ -477,7 +482,7 @@ $dashApiCandidates = @(
 )
 $sourceDashApi = $dashApiCandidates | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'main.py') -PathType Leaf) } | Select-Object -First 1
 if ($sourceDashApi) {
-    Get-ChildItem -LiteralPath $sourceDashApi -Exclude '__pycache__', '.pytest_cache', '.venv', 'tests' | ForEach-Object {
+    Get-ChildItem -LiteralPath $sourceDashApi -Exclude '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.venv', 'tests' | ForEach-Object {
         Copy-Item -Path $_.FullName -Destination $installDashboardApi -Recurse -Force
     }
 }
@@ -695,12 +700,36 @@ if (-not $SkipShortcuts) {
     if (Test-Path -LiteralPath $odsExePath -PathType Leaf) {
         $shell = New-Object -ComObject WScript.Shell
         try {
-            foreach ($folder in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
+            $launchArgs = @()
+            if ($resolvedInstallDir) {
+                $launchArgs += "--install-dir=`"$resolvedInstallDir`""
+            }
+            if ($resolvedAppDataDir) {
+                $launchArgs += "--appdata-dir=`"$resolvedAppDataDir`""
+            }
+            if ($DashboardPort -and $DashboardPort -ne 3101) {
+                $launchArgs += "--dashboard-port=$DashboardPort"
+            }
+            if ($LlamaPort -and $LlamaPort -ne 8085) {
+                $launchArgs += "--llama-port=$LlamaPort"
+            }
+            $shortcutArguments = ($launchArgs -join ' ')
+
+            $shortcutFolders = if ($ShortcutOutputDir) {
+                if (-not (Test-Path -LiteralPath $ShortcutOutputDir -PathType Container)) {
+                    New-Item -ItemType Directory -Path $ShortcutOutputDir -Force | Out-Null
+                }
+                @($ShortcutOutputDir)
+            } else {
+                @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))
+            }
+            foreach ($folder in $shortcutFolders) {
                 if (-not $folder -or -not (Test-Path -LiteralPath $folder -PathType Container)) { continue }
                 $lnkPath = Join-Path $folder 'ODS.lnk'
                 try {
                     $link = $shell.CreateShortcut($lnkPath)
                     $link.TargetPath = $odsExePath
+                    $link.Arguments = $shortcutArguments
                     $link.WorkingDirectory = $binDir
                     $link.Description = 'ODS — Osmantic Deployment System Windows Native Desktop'
                     if (Test-Path -LiteralPath $iconCandidate -PathType Leaf) {
@@ -712,7 +741,7 @@ if (-not $SkipShortcuts) {
                     $shortcutsCreated += $lnkPath
                 } catch { }
             }
-            $progFolder = [Environment]::GetFolderPath('Programs')
+            $progFolder = if ($ShortcutOutputDir) { $ShortcutOutputDir } else { [Environment]::GetFolderPath('Programs') }
             if ($progFolder -and (Test-Path -LiteralPath $progFolder -PathType Container)) {
                 $uninstLnkPath = Join-Path $progFolder 'Uninstall ODS.lnk'
                 $uninstScript = Join-Path $resolvedAppDataDir 'uninstall-ods.ps1'
@@ -721,7 +750,7 @@ if (-not $SkipShortcuts) {
                         $pwsh = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
                         $uLink = $shell.CreateShortcut($uninstLnkPath)
                         $uLink.TargetPath = $pwsh
-                        $uLink.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$uninstScript`" -InstallDir `"$resolvedInstallDir`""
+                        $uLink.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$uninstScript`" -InstallDir `"$resolvedInstallDir`" -LocalAppDataDir `"$resolvedAppDataDir`""
                         $uLink.WorkingDirectory = $resolvedAppDataDir
                         $uLink.Description = 'Uninstall ODS (Osmantic Deployment System)'
                         $uLink.Save()
