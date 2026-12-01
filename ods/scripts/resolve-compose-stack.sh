@@ -1779,6 +1779,17 @@ if selected_stack is None and override.exists():
     if ok:
         resolved.append("docker-compose.override.yml")
 
+# Owner-local overlays on this host (not upstream). docker-compose.override.yml
+# is scanned and may not touch protected services, but these deliberately do:
+# docker-compose.ollama-link.yml adds the host-Ollama bridges and Open WebUI
+# settings, docker-compose.local.yml adds the llama-server GPU guard entrypoint
+# and LLAMA_ARG_TENSOR_SPLIT. Both are written by the owner, so they are
+# appended unscanned, last, so they win.
+if selected_stack is None:
+    for _owner_overlay in ("docker-compose.ollama-link.yml", "docker-compose.local.yml"):
+        if (script_dir / _owner_overlay).is_file() and _owner_overlay not in resolved:
+            resolved.append(_owner_overlay)
+
 # macOS cloud installs generate this secret-free, core-only overlay so Open
 # WebUI authenticates to LiteLLM with the same LITELLM_KEY as the gateway.
 # Strip any caller-supplied occurrence, then append the validated overlay last

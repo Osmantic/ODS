@@ -432,6 +432,51 @@ parse_nvidia_vram() {
 
 # Determine tier based on VRAM (discrete GPU)
 # T4: 48GB+ | T3: 20-47GB | T2: 12-19GB | T1: <12GB
+# Intel discrete GPUs (Arc Alchemist / Battlemage) via sysfs PCI IDs.
+# Keyed on vendor/device rather than lspci text: pci.ids renders Battlemage as
+# "Battlemage G31 [Intel Graphics]" with no "Arc" in it.
+# Output: name|count|total_vram_mb|first_device_id|vulkan(true/false)
+detect_intel_sysfs() {
+    local _drm_sys="${ODS_DRM_SYS:-/sys/class/drm}"
+    local count=0 total=0 first_dev="" card_dir vendor dev bytes mb
+    for card_dir in "$_drm_sys"/card*/device; do
+        [[ -d "$card_dir" ]] || continue
+        vendor=$(cat "$card_dir/vendor" 2>/dev/null) || continue
+        dev=$(cat "$card_dir/device" 2>/dev/null) || continue
+        [[ "$vendor" == "0x8086" ]] || continue
+        [[ "$dev" =~ ^0x(56[a-c][0-9a-f]|569[0-9a-f]|e2[0-9a-f][0-9a-f])$ ]] || continue
+        count=$((count + 1))
+        [[ -z "$first_dev" ]] && first_dev="$dev"
+        bytes=$(cat "$card_dir/lmem_total_bytes" 2>/dev/null) || bytes=0
+        mb=$(( ${bytes:-0} / 1048576 ))
+        # xe driver exposes no lmem_total_bytes; use the per-SKU size (not the BAR).
+        if [[ "$mb" -eq 0 ]]; then
+            case "$dev" in
+                0xe222|0xe223) mb=32768 ;;  # Arc Pro B65 / B70
+                0xe211)        mb=24576 ;;  # Arc Pro B60
+                0xe212)        mb=16384 ;;  # Arc Pro B50
+                0xe20b)        mb=12288 ;;  # Arc B580
+                0xe20c)        mb=10240 ;;  # Arc B570
+            esac
+        fi
+        total=$((total + mb))
+    done
+    [[ $count -gt 0 ]] || return 1
+    local name=""
+    if [[ -f "$_drm_sys/card0/device/product_name" ]]; then
+        name=$(cat "$_drm_sys/card0/device/product_name" 2>/dev/null || true)
+    fi
+    if [[ -z "$name" ]] && command -v lspci >/dev/null 2>&1; then
+        name=$(lspci 2>/dev/null | grep -iE 'VGA|Display|3D' | grep -i 'Intel' \
+            | grep -viE 'Lake|UHD|Iris' | sed 's/.*: //' | head -1)
+    fi
+    [[ -z "$name" ]] && name="Intel Arc ($first_dev)"
+    [[ $count -gt 1 ]] && name="$name x $count"
+    local vulkan=false
+    compgen -G "/usr/share/vulkan/icd.d/intel*.json" >/dev/null 2>&1 && vulkan=true
+    printf '%s|%s|%s|%s|%s\n' "$name" "$count" "$total" "$first_dev" "$vulkan"
+}
+
 get_tier() {
     local vram_mb=$1
     local vram_gb=$((vram_mb / 1024))
@@ -688,6 +733,23 @@ main() {
             gpu_temp=$(clamp_int "$gpu_temp" 0 130)
             gpu_power=$(clamp_int "$gpu_power" 0 2000)
             gpu_busy=$(clamp_int "$gpu_busy" 0 100)
+        fi
+    fi
+
+    # Try Intel discrete (Arc / Battlemage) if nothing else matched
+    if [[ -z "$gpu_name" ]]; then
+        local intel_out=""
+        if intel_out=$(detect_intel_sysfs 2>/dev/null); then
+            local _i_count _i_vram _i_dev _i_vk
+            IFS='|' read -r gpu_name _i_count _i_vram _i_dev _i_vk <<< "$intel_out"
+            gpu_count=$(as_int "$_i_count")
+            gpu_vram_mb=$(as_int "$_i_vram")
+            gpu_type="intel"
+            gpu_architecture="xe"
+            memory_type="discrete"
+            device_id="$_i_dev"
+            vulkan_available="$_i_vk"
+            driver_loaded="true"
         fi
     fi
 
