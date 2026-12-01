@@ -918,3 +918,45 @@ def test_apply_rollback_cleanup_failure_reports_failed_not_rolled_back(tmp_path,
     assert state["status"] == "failed"
     assert "Disk full during copy" in (state["error"] or "")
     assert "rollback failed" in (state["error"] or "")
+
+
+def test_extract_safe_zip_enforces_streaming_uncompressed_limit_and_rejects_symlinks(tmp_path, monkeypatch):
+    """_extract_safe_zip enforces the streamed decompressed byte limit and rejects symlink entries."""
+    import native_updater
+
+    # 1. Even if a stream yields more decompressed bytes than info.file_size declares, streaming check aborts and unlinks target
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("ODS.exe", b"A" * 100)
+    raw_zip = zip_buf.getvalue()
+
+    class OversizedStream:
+        def __init__(self):
+            self._reads = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, size: int = -1) -> bytes:
+            self._reads += 1
+            return (b"A" * 200) if self._reads <= 2 else b""
+
+    monkeypatch.setattr(native_updater, "MAX_UPDATE_ARCHIVE_BYTES", 256)
+    monkeypatch.setattr(zipfile.ZipFile, "open", lambda self, info, mode="r": OversizedStream())
+    dest = tmp_path / "unzip"
+    with pytest.raises(ValueError, match="maximum uncompressed size limit"):
+        _extract_safe_zip(raw_zip, dest)
+    assert not (dest / "ODS.exe").exists()
+
+    # 2. POSIX symlink zip entry is rejected
+    monkeypatch.undo()
+    sym_buf = io.BytesIO()
+    with zipfile.ZipFile(sym_buf, "w") as zf:
+        info = zipfile.ZipInfo("link.txt")
+        info.external_attr = (0o120777 << 16)
+        zf.writestr(info, "/etc/passwd")
+    with pytest.raises(ValueError, match="Symlink entry disallowed"):
+        _extract_safe_zip(sym_buf.getvalue(), tmp_path / "symdest")

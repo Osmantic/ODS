@@ -121,10 +121,11 @@ def reset_native_updater_state(current_version: str = "3.0.0") -> None:
 
 
 def _extract_safe_zip(zip_bytes_or_path: bytes | Path, destination: Path) -> int:
-    """Safely extract a zip archive into destination, rejecting traversal or oversize payloads."""
+    """Safely extract a zip archive into destination, rejecting traversal, symlinks, or oversize payloads."""
     destination.mkdir(parents=True, exist_ok=True)
     dest_root = destination.resolve()
-    total_uncompressed = 0
+    declared_uncompressed = 0
+    actual_uncompressed = 0
     file_count = 0
 
     zf_source = io.BytesIO(zip_bytes_or_path) if isinstance(zip_bytes_or_path, bytes) else zip_bytes_or_path
@@ -142,8 +143,11 @@ def _extract_safe_zip(zip_bytes_or_path: bytes | Path, destination: Path) -> int
                 or any(ord(ch) < 32 for ch in name)
             ):
                 raise ValueError(f"Unsafe entry in update archive: {info.filename!r}")
-            total_uncompressed += info.file_size
-            if total_uncompressed > MAX_UPDATE_ARCHIVE_BYTES:
+            # Reject POSIX symlink entries encoded in external_attr
+            if ((info.external_attr or 0) >> 16) & 0o170000 == 0o120000:
+                raise ValueError(f"Symlink entry disallowed in update archive: {info.filename!r}")
+            declared_uncompressed += info.file_size
+            if declared_uncompressed > MAX_UPDATE_ARCHIVE_BYTES:
                 raise ValueError("Update archive exceeds maximum uncompressed size limit")
             target = (dest_root / name).resolve()
             try:
@@ -154,8 +158,19 @@ def _extract_safe_zip(zip_bytes_or_path: bytes | Path, destination: Path) -> int
                 target.mkdir(parents=True, exist_ok=True)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info, "r") as src, open(target, "wb") as dst:
-                shutil.copyfileobj(src, dst)
+            try:
+                with zf.open(info, "r") as src, open(target, "wb") as dst:
+                    while chunk := src.read(65536):
+                        actual_uncompressed += len(chunk)
+                        if actual_uncompressed > MAX_UPDATE_ARCHIVE_BYTES:
+                            raise ValueError("Update archive exceeds maximum uncompressed size limit")
+                        dst.write(chunk)
+            except Exception:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
             file_count += 1
     return file_count
 
