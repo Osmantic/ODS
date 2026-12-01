@@ -806,3 +806,115 @@ def test_apply_initial_backup_move_failure_transitions_to_rolled_back_not_stuck_
     assert "Injected backup move error" in (state["error"] or "")
     assert (install_dir / "ODS.exe").read_bytes() == original_pe
     assert owner_db.read_text(encoding="utf-8") == '{"ok": true}'
+
+
+def test_apply_partial_copytree_failure_cleans_partial_dir_and_restores_backup(tmp_path, monkeypatch):
+    """If copytree creates a partial directory and raises midway, rollback cleans it and restores the original tree."""
+    install_dir = tmp_path / "ods"
+    data_dir = install_dir / "data"
+    dash_dir = install_dir / "dashboard"
+    data_dir.mkdir(parents=True)
+    dash_dir.mkdir(parents=True)
+
+    original_pe = _make_minimal_pe_bytes(b"INSTALLER_V300")
+    (install_dir / "ODS.exe").write_bytes(original_pe)
+    (dash_dir / "index.html").write_text("<html>v3.0.0</html>", encoding="utf-8")
+    (dash_dir / "app.js").write_text("console.log('v3.0.0');", encoding="utf-8")
+    owner_chat = data_dir / "chat.json"
+    owner_chat.write_text('{"chat": "preserve"}', encoding="utf-8")
+    env_file = install_dir / ".env"
+    orig_env = "ODS_VERSION=3.0.0\nOWNER_SECRET=stay\n"
+    env_file.write_text(orig_env, encoding="utf-8")
+
+    monkeypatch.setattr(config, "INSTALL_DIR", str(install_dir))
+    monkeypatch.setattr(config, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(config, "WINDOWS_DESKTOP_PROFILE", True)
+    reset_native_updater_state("3.0.0")
+
+    zip_v310 = _make_zip_bytes(
+        {
+            "ODS.exe": _make_minimal_pe_bytes(b"INSTALLER_V310"),
+            "dashboard/index.html": b"<html>v3.1.0</html>",
+            "dashboard/app.js": b"console.log('v3.1.0');",
+        }
+    )
+    sha_v310 = hashlib.sha256(zip_v310).hexdigest()
+    with patch("native_updater.httpx.AsyncClient", lambda **kw: _FakeAsyncClient(zip_v310, **kw)):
+        asyncio.run(
+            stage_native_update(
+                target_version="3.1.0",
+                download_url="https://releases.open-dev-society.org/ods-3.1.0.zip",
+                expected_sha256=sha_v310,
+                current_version="3.0.0",
+            )
+        )
+
+    def partial_copytree(src: str, dst: str, *args, **kwargs):
+        dst_path = Path(dst)
+        dst_path.mkdir(parents=True, exist_ok=True)
+        (dst_path / "partial.tmp").write_text("incomplete write", encoding="utf-8")
+        raise OSError("No space left on device")
+
+    with patch("native_updater.shutil.copytree", side_effect=partial_copytree):
+        with pytest.raises(RuntimeError, match="automatically rolled back"):
+            apply_staged_update(install_dir)
+
+    state = get_native_updater_state()
+    assert state["status"] == "rolled_back"
+    assert "No space left on device" in (state["error"] or "")
+    assert not (dash_dir / "partial.tmp").exists()
+    assert (dash_dir / "index.html").read_text(encoding="utf-8") == "<html>v3.0.0</html>"
+    assert (dash_dir / "app.js").read_text(encoding="utf-8") == "console.log('v3.0.0');"
+    assert (install_dir / "ODS.exe").read_bytes() == original_pe
+    assert owner_chat.read_text(encoding="utf-8") == '{"chat": "preserve"}'
+    assert env_file.read_text(encoding="utf-8") == orig_env
+
+
+def test_apply_rollback_cleanup_failure_reports_failed_not_rolled_back(tmp_path, monkeypatch):
+    """If cleaning a partial copy or restoring a backup fails during rollback, status is failed (not rolled_back)."""
+    install_dir = tmp_path / "ods"
+    data_dir = install_dir / "data"
+    dash_dir = install_dir / "dashboard"
+    data_dir.mkdir(parents=True)
+    dash_dir.mkdir(parents=True)
+
+    (install_dir / "ODS.exe").write_bytes(_make_minimal_pe_bytes(b"INSTALLER_V300"))
+    (dash_dir / "index.html").write_text("<html>v3.0.0</html>", encoding="utf-8")
+
+    monkeypatch.setattr(config, "INSTALL_DIR", str(install_dir))
+    monkeypatch.setattr(config, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(config, "WINDOWS_DESKTOP_PROFILE", True)
+    reset_native_updater_state("3.0.0")
+
+    zip_v310 = _make_zip_bytes(
+        {
+            "ODS.exe": _make_minimal_pe_bytes(b"INSTALLER_V310"),
+            "dashboard/index.html": b"<html>v3.1.0</html>",
+        }
+    )
+    sha_v310 = hashlib.sha256(zip_v310).hexdigest()
+    with patch("native_updater.httpx.AsyncClient", lambda **kw: _FakeAsyncClient(zip_v310, **kw)):
+        asyncio.run(
+            stage_native_update(
+                target_version="3.1.0",
+                download_url="https://releases.open-dev-society.org/ods-3.1.0.zip",
+                expected_sha256=sha_v310,
+                current_version="3.0.0",
+            )
+        )
+
+    def partial_copytree(src: str, dst: str, *args, **kwargs):
+        dst_path = Path(dst)
+        dst_path.mkdir(parents=True, exist_ok=True)
+        (dst_path / "locked.tmp").write_text("locked", encoding="utf-8")
+        raise OSError("Disk full during copy")
+
+    with patch("native_updater.shutil.copytree", side_effect=partial_copytree), \
+         patch("native_updater.shutil.rmtree", side_effect=OSError("Permission denied")):
+        with pytest.raises(RuntimeError, match="rollback failed"):
+            apply_staged_update(install_dir)
+
+    state = get_native_updater_state()
+    assert state["status"] == "failed"
+    assert "Disk full during copy" in (state["error"] or "")
+    assert "rollback failed" in (state["error"] or "")

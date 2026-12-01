@@ -474,6 +474,14 @@ def _update_env_version_transactional(env_path: Path, target_version: str | None
         raise
 
 
+def _remove_path_strict(target: Path) -> None:
+    """Remove a directory tree or file strictly, raising OSError on any removal failure."""
+    if target.is_dir() and not target.is_symlink():
+        shutil.rmtree(target)
+    elif target.exists() or target.is_symlink():
+        target.unlink()
+
+
 def _rollback_partial_apply(
     app_dir: Path,
     backup_dir: Path,
@@ -482,26 +490,36 @@ def _rollback_partial_apply(
     env_backups: list[tuple[Path, bytes]],
 ) -> None:
     """Restore moved application entries and original .env bytes without touching preserved owner data."""
+    rollback_errors: list[str] = []
+
     for name in installed_entries:
         target = app_dir / name
-        if target.is_dir() and not target.is_symlink():
-            shutil.rmtree(target, ignore_errors=True)
-        elif target.exists() or target.is_symlink():
-            try:
-                target.unlink(missing_ok=True)
-            except OSError:
-                pass
+        try:
+            _remove_path_strict(target)
+        except OSError as exc:
+            rollback_errors.append(f"failed removing staged entry {target}: {exc}")
+
     for name in moved_entries:
         src = backup_dir / name
         dst = app_dir / name
-        if src.exists() and not dst.exists():
+        if not src.exists():
+            continue
+        try:
+            if dst.exists() or dst.is_symlink():
+                _remove_path_strict(dst)
             shutil.move(str(src), str(dst))
+        except OSError as exc:
+            rollback_errors.append(f"failed restoring backup entry {dst}: {exc}")
+
     for env_path, orig_bytes in env_backups:
         try:
             if not env_path.exists() or env_path.read_bytes() != orig_bytes:
                 env_path.write_bytes(orig_bytes)
         except OSError as exc:
-            logger.error("Failed restoring backup bytes for %s during rollback: %s", env_path, exc)
+            rollback_errors.append(f"failed restoring backup bytes for {env_path}: {exc}")
+
+    if rollback_errors:
+        raise RuntimeError("; ".join(rollback_errors))
 
 
 def apply_staged_update(
@@ -588,16 +606,17 @@ def apply_staged_update(
                 _updater_state.backup_dir = str(backup_dir)
                 _updater_state.updated_at = time.time()
 
-            # Copy application entries from staged_dir into app_dir
+            # Copy application entries from staged_dir into app_dir.
+            # Record each attempted destination before copying so partial copies are always cleaned up on failure.
             for entry in list(staged_dir.iterdir()):
                 if entry.name.lower() in preserved_names:
                     continue
                 dst = app_dir / entry.name
+                installed_entries.append(entry.name)
                 if entry.is_dir():
                     shutil.copytree(str(entry), str(dst))
                 else:
                     shutil.copy2(str(entry), str(dst))
-                installed_entries.append(entry.name)
 
             if verify_callback is not None and not verify_callback(app_dir):
                 raise RuntimeError("Post-update health verification failed")
@@ -622,7 +641,15 @@ def apply_staged_update(
                 _updater_state.updated_at = time.time()
                 return _updater_state.to_dict()
         except Exception as exc:
-            _rollback_partial_apply(app_dir, backup_dir, installed_entries, moved_entries, env_backups)
+            try:
+                _rollback_partial_apply(app_dir, backup_dir, installed_entries, moved_entries, env_backups)
+            except Exception as rb_exc:
+                logger.error("Update rollback failed after %s: %s", exc, rb_exc)
+                with _updater_lock:
+                    _updater_state.status = "failed"
+                    _updater_state.error = f"Update failed ({exc}) and rollback failed ({rb_exc})"
+                    _updater_state.updated_at = time.time()
+                    raise RuntimeError(_updater_state.error) from exc
             with _updater_lock:
                 _updater_state.status = "rolled_back"
                 _updater_state.error = f"Update failed and was automatically rolled back: {exc}"
