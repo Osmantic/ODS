@@ -358,9 +358,9 @@ if [[ $GPU_COUNT -gt 0 && "$GPU_BACKEND" == "intel" ]]; then
     if command -v lspci &>/dev/null; then
         _arc_pci_name=$(lspci 2>/dev/null \
             | grep -i 'VGA\|Display\|3D' \
-            | grep -i 'Intel.*Arc\|Arc.*Intel\|Intel.*A[0-9][0-9][0-9]\|Intel.*B[0-9][0-9][0-9]' \
+            | grep -i 'Intel.*Arc\|Arc.*Intel\|Intel.*A[0-9][0-9][0-9]\|Intel.*B[0-9][0-9][0-9]\|Battlemage\|Alchemist' \
             | head -1 \
-            | sed 's/.*: //')
+            | sed 's/.*: //' || true)
         if [[ -n "$_arc_pci_name" ]]; then
             ai_ok "lspci: $_arc_pci_name"
         else
@@ -369,7 +369,7 @@ if [[ $GPU_COUNT -gt 0 && "$GPU_BACKEND" == "intel" ]]; then
                 | grep -i 'VGA\|Display\|3D' \
                 | grep -i 'Intel' \
                 | head -1 \
-                | sed 's/.*: //')
+                | sed 's/.*: //' || true)
             [[ -n "$_arc_pci_name" ]] && ai_ok "lspci: $_arc_pci_name (Intel GPU)" \
                 || ai_warn "lspci: Intel Arc sysfs entry found but lspci VGA entry not visible — IOMMU or PCIe bridge may obscure it"
         fi
@@ -393,10 +393,8 @@ if [[ $GPU_COUNT -gt 0 && "$GPU_BACKEND" == "intel" ]]; then
         ai_ok "Level Zero: libze_loader.so.1 present"
     fi
     if [[ "$_level_zero_ok" == "false" ]]; then
-        ai_warn "Level Zero runtime not detected."
-        ai "  The SYCL backend requires Level Zero to offload inference to the Arc GPU."
-        ai "  Install: sudo apt install intel-level-zero-gpu level-zero"
-        ai "  Without it, llama-server will fall back to CPU-only mode inside the container."
+        ai "Level Zero runtime not detected (only the SYCL image needs it; the default Vulkan overlay does not)."
+        ai "  For SYCL: sudo apt install intel-level-zero-gpu level-zero"
     fi
 
     # 3. Check /dev/dri — device node needed for Docker passthrough
