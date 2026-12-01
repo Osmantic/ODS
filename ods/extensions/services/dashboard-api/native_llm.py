@@ -866,23 +866,34 @@ def get_workspace_root() -> Path:
     return root.resolve()
 
 
-def write_workspace_file(relative_path: str, content: str) -> dict[str, Any]:
-    """Write a UTF-8 file inside the sandboxed workspace directory."""
+def _resolve_workspace_file_target(relative_path: str) -> tuple[str, Path]:
+    """Validate relative_path and return (normalized_path, resolved_target) inside workspace_root."""
     cleaned = (relative_path or "").strip().replace("\\", "/").lstrip("/")
+    segments = cleaned.split("/")
     if (
         not cleaned
-        or not _SAFE_RELATIVE_PATH.fullmatch(cleaned)
-        or ".." in cleaned.split("/")
+        or "\x00" in cleaned
         or ":" in cleaned
+        or not _SAFE_RELATIVE_PATH.fullmatch(cleaned)
+        or any(seg in ("", ".", "..", ".ods_snapshots") or seg.startswith(".") for seg in segments)
     ):
         raise ValueError(f"Unsafe workspace file path: {relative_path!r}")
 
     root = get_workspace_root()
     target = (root / cleaned).resolve()
+    snapshots_root = (root / ".ods_snapshots").resolve()
     try:
         target.relative_to(root)
     except ValueError as exc:
         raise ValueError(f"Workspace path escapes root: {relative_path!r}") from exc
+    if target.is_relative_to(snapshots_root):
+        raise ValueError(f"Unsafe workspace file path: {relative_path!r}")
+    return cleaned, target
+
+
+def write_workspace_file(relative_path: str, content: str) -> dict[str, Any]:
+    """Write a UTF-8 file inside the sandboxed workspace directory."""
+    cleaned, target = _resolve_workspace_file_target(relative_path)
 
     encoded = content.encode("utf-8")
     if len(encoded) > MAX_WORKSPACE_FILE_BYTES:
@@ -890,8 +901,15 @@ def write_workspace_file(relative_path: str, content: str) -> dict[str, Any]:
 
     target.parent.mkdir(parents=True, exist_ok=True)
     temp_path = target.with_name(f".{target.name}.tmp-{os.getpid()}")
-    temp_path.write_bytes(encoded)
-    temp_path.replace(target)
+    try:
+        temp_path.write_bytes(encoded)
+        temp_path.replace(target)
+    except Exception:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
     sha256 = hashlib.sha256(encoded).hexdigest()
     return {
@@ -904,21 +922,7 @@ def write_workspace_file(relative_path: str, content: str) -> dict[str, Any]:
 
 def read_workspace_file(relative_path: str) -> dict[str, Any]:
     """Read a UTF-8 file inside the sandboxed workspace directory."""
-    cleaned = (relative_path or "").strip().replace("\\", "/").lstrip("/")
-    if (
-        not cleaned
-        or not _SAFE_RELATIVE_PATH.fullmatch(cleaned)
-        or ".." in cleaned.split("/")
-        or ":" in cleaned
-    ):
-        raise ValueError(f"Unsafe workspace file path: {relative_path!r}")
-
-    root = get_workspace_root()
-    target = (root / cleaned).resolve()
-    try:
-        target.relative_to(root)
-    except ValueError as exc:
-        raise ValueError(f"Workspace path escapes root: {relative_path!r}") from exc
+    cleaned, target = _resolve_workspace_file_target(relative_path)
 
     if not target.is_file():
         raise FileNotFoundError(f"File not found in workspace: {cleaned}")
@@ -1092,20 +1096,34 @@ def create_workspace_preview_record(
     # Determine project relativeDirectory (e.g. "playground/parallel-ods" or "workspace")
     dirs: list[str] = []
     for item in delivered_files:
-        p = str(item.get("path") or "").replace("\\", "/").strip()
+        p = str(item.get("path") or "").replace("\\", "/").strip().lstrip("/")
+        if not p:
+            continue
         if "/" in p:
             dirs.append(p.rsplit("/", 1)[0])
         else:
             dirs.append("")
 
-    if dirs and all(d == dirs[0] and d for d in dirs):
-        rel_dir = dirs[0]
-    elif dirs and dirs[0]:
-        rel_dir = dirs[0]
-    else:
+    if any(d == "" for d in dirs) or not dirs:
         rel_dir = "workspace"
+    else:
+        common = os.path.commonpath(dirs).replace("\\", "/").strip("/")
+        rel_dir = common if common and common not in (".", "..") else "workspace"
 
-    proj_dir = (workspace_root / rel_dir).resolve() if rel_dir != "workspace" else workspace_root
+    if rel_dir != "workspace":
+        segments = rel_dir.split("/")
+        if (
+            "\x00" in rel_dir
+            or "\\" in rel_dir
+            or ":" in rel_dir
+            or any(seg in ("", ".", "..", ".ods_snapshots") for seg in segments)
+        ):
+            raise ValueError(f"Unsafe workspace project directory: {rel_dir!r}")
+        proj_dir = (workspace_root / rel_dir).resolve()
+        if not proj_dir.is_relative_to(workspace_root.resolve()):
+            raise ValueError(f"Workspace project directory escapes root: {rel_dir!r}")
+    else:
+        proj_dir = workspace_root.resolve()
     proj_dir.mkdir(parents=True, exist_ok=True)
 
     manifest_files: list[dict[str, Any]] = []
@@ -1197,6 +1215,7 @@ def create_workspace_preview_record(
     manifest_record: dict[str, Any] = {
         "schemaVersion": 1,
         "siteId": site_id,
+        "relativeDirectory": rel_dir,
         "sha256": overall_sha256,
         "bytes": total_bytes,
         "files": manifest_files,
@@ -1234,7 +1253,7 @@ def create_workspace_preview_record(
         "changes": changes_list,
     }
 
-    # Persist snapshots for static serving in native_front
+    # Persist per-site snapshots for isolated static serving in native_front
     try:
         snapshots_dir = workspace_root / ".ods_snapshots" / site_id
         snapshots_dir.mkdir(parents=True, exist_ok=True)
@@ -1242,8 +1261,6 @@ def create_workspace_preview_record(
         changes_dir = snapshots_dir / "__ods_changes__"
         changes_dir.mkdir(parents=True, exist_ok=True)
         (changes_dir / "initial.json").write_text(json.dumps(changes_record, indent=2), encoding="utf-8")
-        manifest_legacy = workspace_root.parent / "workspace_manifest.json"
-        manifest_legacy.write_text(json.dumps(manifest_record, indent=2), encoding="utf-8")
     except Exception as exc:
         logger.debug("Failed writing snapshot files: %s", exc)
 

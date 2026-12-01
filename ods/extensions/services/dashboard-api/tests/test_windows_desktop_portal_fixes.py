@@ -520,14 +520,18 @@ async def test_native_front_pixel_preview_serving(tmp_path, monkeypatch):
     workspace.mkdir(parents=True)
     (workspace / "index.html").write_text("<h1>Hello Game</h1>", encoding="utf-8")
 
+    site_id = "site-" + "c" * 24
     manifest_data = {
         "schemaVersion": 1,
-        "siteId": "site-" + "c" * 24,
+        "siteId": site_id,
+        "relativeDirectory": "workspace",
         "sha256": "d" * 64,
         "bytes": 19,
         "files": [{"path": "index.html", "bytes": 19, "sha256": "e" * 64}],
     }
-    (tmp_path / "workspace_manifest.json").write_text(json.dumps(manifest_data), encoding="utf-8")
+    snap_dir = workspace / ".ods_snapshots" / site_id
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    (snap_dir / "__ods_manifest__.json").write_text(json.dumps(manifest_data), encoding="utf-8")
 
     monkeypatch.setenv("ODS_DATA_DIR", str(tmp_path))
     import config
@@ -1239,3 +1243,199 @@ def test_activate_model_fallback_retry_persists_effective_4096_context_to_env_an
     assert receipt["contextLength"] == 4096
     assert receipt["ggufFile"] == "target-model.gguf"
 
+
+@pytest.mark.asyncio
+async def test_pixel_preview_strictly_isolates_projects_and_rejects_unknown_sites(tmp_path, monkeypatch):
+    """Verify /pixel-preview binds strictly to each siteId's recorded project, isolates sibling projects, and 404s unknown sites."""
+    import native_front
+    import native_llm
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True)
+    monkeypatch.setenv("ODS_WORKSPACE_DIR", str(workspace))
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+
+    # Root app + two sibling nested projects all containing index.html
+    root_rec = native_llm.write_workspace_file("index.html", "<h1>ROOT APP</h1>")
+    a_rec = native_llm.write_workspace_file("project-a/index.html", "<h1>PROJECT A</h1>")
+    b_index = native_llm.write_workspace_file("project-b/index.html", "<h1>PROJECT B</h1>")
+    b_app = native_llm.write_workspace_file("project-b/sub/app.js", "window.APP = 'B';")
+
+    root_preview, root_manifest = native_llm.create_workspace_preview_record([root_rec], listener_port=3101)
+    a_preview, a_manifest = native_llm.create_workspace_preview_record([a_rec], listener_port=3101)
+    b_preview, b_manifest = native_llm.create_workspace_preview_record([b_index, b_app], listener_port=3101)
+
+    assert root_manifest["relativeDirectory"] == "workspace"
+    assert a_manifest["relativeDirectory"] == "project-a"
+    assert b_manifest["relativeDirectory"] == "project-b"
+    assert b_preview["relativeDirectory"] == "project-b"
+
+    # Seed legacy workspace_manifest.json to prove it can never override or impersonate missing/other sites
+    (tmp_path / "workspace_manifest.json").write_text(json.dumps(root_manifest), encoding="utf-8")
+
+    async def _preview_get(path: str, method: str = "GET"):
+        sent: list[dict] = []
+
+        async def fake_send(msg):
+            sent.append(msg)
+
+        handled = await native_front._handle_pixel_preview({"type": "http", "method": method}, fake_send, path)
+        assert handled is True
+        status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        return status, body
+
+    # 1. Each siteId serves ONLY its own project's index.html and manifest
+    st_b, body_b = await _preview_get(f"/pixel-preview/{b_preview['siteId']}/index.html")
+    assert st_b == 200
+    assert body_b == b"<h1>PROJECT B</h1>"
+
+    st_b_sub, body_b_sub = await _preview_get(f"/pixel-preview/{b_preview['siteId']}/sub/app.js")
+    assert st_b_sub == 200
+    assert body_b_sub == b"window.APP = 'B';"
+
+    st_a, body_a = await _preview_get(f"/pixel-preview/{a_preview['siteId']}/index.html")
+    assert st_a == 200
+    assert body_a == b"<h1>PROJECT A</h1>"
+
+    st_root, body_root = await _preview_get(f"/pixel-preview/{root_preview['siteId']}/index.html")
+    assert st_root == 200
+    assert body_root == b"<h1>ROOT APP</h1>"
+
+    # 2. Cross-project file lookup, parent traversal, and snapshot internals return 404
+    for bad_path in (
+        f"/pixel-preview/{a_preview['siteId']}/sub/app.js",
+        f"/pixel-preview/{a_preview['siteId']}/../index.html",
+        f"/pixel-preview/{a_preview['siteId']}/%2e%2e/project-b/index.html",
+        f"/pixel-preview/{root_preview['siteId']}/.ods_snapshots/{b_preview['siteId']}/__ods_manifest__.json",
+        f"/pixel-preview/{a_preview['siteId']}/__ods_changes__/../../secret.json",
+    ):
+        st, _ = await _preview_get(bad_path)
+        assert st == 404, bad_path
+
+    # 3. Unknown valid-shaped siteId returns 404 across static, manifest, and changes routes
+    unknown_site = "site-" + "f" * 24
+    for unknown_path in (
+        f"/pixel-preview/{unknown_site}/index.html",
+        f"/pixel-preview/{unknown_site}/",
+        f"/pixel-preview/{unknown_site}/__ods_manifest__.json",
+        f"/pixel-preview/{unknown_site}/__ods_changes__/initial.json",
+    ):
+        st, _ = await _preview_get(unknown_path)
+        assert st == 404, unknown_path
+
+
+@pytest.mark.asyncio
+async def test_dashboard_gate_enforces_auth_on_pixel_preview(tmp_path, monkeypatch):
+    """Verify DashboardGate blocks unauthenticated remote/cross-site requests to /pixel-preview/ with 401."""
+    from fastapi import FastAPI
+    import native_front
+    import native_llm
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True)
+    monkeypatch.setenv("ODS_WORKSPACE_DIR", str(workspace))
+
+    rec = native_llm.write_workspace_file("my-app/index.html", "<h1>GATED PREVIEW</h1>")
+    preview, _ = native_llm.create_workspace_preview_record([rec], listener_port=3101)
+
+    app = FastAPI()
+    app.add_middleware(native_front.DashboardGate)
+
+    async def _send_scope(path: str, client: tuple[str, int], host: str, extra_headers=None):
+        headers = [(b"host", host.encode("ascii"))]
+        if extra_headers:
+            headers.extend(extra_headers)
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": path,
+            "headers": headers,
+            "client": client,
+            "server": ("127.0.0.1", 3101),
+        }
+        sent: list[dict] = []
+
+        async def _recv():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def _send(msg):
+            sent.append(msg)
+
+        await app(scope, _recv, _send)
+        start = next(m for m in sent if m["type"] == "http.response.start")
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        return start["status"], dict((k.decode().lower(), v.decode()) for k, v in start["headers"]), body
+
+    preview_path = f"/pixel-preview/{preview['siteId']}/index.html"
+
+    # Remote unauthenticated caller gets 401 with sign-in header
+    st_remote, hdr_remote, _ = await _send_scope(preview_path, ("192.168.1.50", 50000), "192.168.1.10:3101")
+    assert st_remote == 401
+    assert hdr_remote.get("x-ods-sign-in") == "required"
+
+    # Cross-site fetch on loopback is also denied 401
+    st_csrf, _, _ = await _send_scope(
+        preview_path,
+        ("127.0.0.1", 50001),
+        "localhost:3101",
+        extra_headers=[(b"sec-fetch-site", b"cross-site")],
+    )
+    assert st_csrf == 401
+
+    # Trusted loopback caller gets 200 with isolated preview content
+    st_local, _, body_local = await _send_scope(preview_path, ("127.0.0.1", 50002), "localhost:3101")
+    assert st_local == 200
+    assert body_local == b"<h1>GATED PREVIEW</h1>"
+
+
+@pytest.mark.asyncio
+async def test_local_chat_workspace_hides_and_blocks_ods_snapshots(tmp_path, monkeypatch):
+    """Verify /api/local-chat/workspace/files hides .ods_snapshots metadata and blocks direct downloads."""
+    from fastapi import HTTPException
+    import native_llm
+    from routers import local_chat
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True)
+    monkeypatch.setenv("ODS_WORKSPACE_DIR", str(workspace))
+
+    rec = native_llm.write_workspace_file("app/index.html", "<h1>App</h1>")
+    preview, _ = native_llm.create_workspace_preview_record([rec], listener_port=3101)
+
+    listed = await local_chat.list_workspace_files()
+    paths = [f["path"] for f in listed["files"]]
+    assert "app/index.html" in paths
+    assert not any(".ods_snapshots" in p for p in paths)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await local_chat.download_workspace_file(f".ods_snapshots/{preview['siteId']}/__ods_manifest__.json")
+    assert exc_info.value.status_code == 400
+
+    with pytest.raises(ValueError, match="Unsafe workspace file path"):
+        native_llm.write_workspace_file(f".ods_snapshots/{preview['siteId']}/__ods_manifest__.json", "{}")
+    with pytest.raises(ValueError, match="Unsafe workspace file path"):
+        native_llm.read_workspace_file(f".ods_snapshots/{preview['siteId']}/__ods_manifest__.json")
+
+
+def test_native_downloader_rejects_traversal_and_unsafe_urls(tmp_path, monkeypatch):
+    """Verify native_downloader validates filenames and https:// URLs before deleting or downloading."""
+    import native_downloader
+
+    models_dir = tmp_path / "data" / "models"
+    models_dir.mkdir(parents=True)
+    monkeypatch.setattr(native_downloader, "DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(native_downloader, "INSTALL_DIR", str(tmp_path))
+
+    env_file = tmp_path / "data" / ".env"
+    env_file.write_text("KEEP=secret\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Unsafe model filename"):
+        native_downloader.delete_native_model_file("../.env")
+    assert env_file.is_file()
+
+    with pytest.raises(ValueError, match="Unsafe model filename"):
+        native_downloader.start_native_model_download("../evil.gguf", "https://huggingface.co/model.gguf")
+
+    with pytest.raises(ValueError, match="https://"):
+        native_downloader.start_native_model_download("valid.gguf", "file:///etc/passwd")

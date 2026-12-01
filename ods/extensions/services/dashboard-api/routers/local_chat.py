@@ -125,9 +125,12 @@ async def list_workspace_files() -> dict[str, Any]:
     root = get_workspace_root()
     files: list[dict[str, Any]] = []
     for item in sorted(root.rglob("*")):
-        if not item.is_file() or item.name.startswith("."):
+        if not item.is_file():
             continue
-        rel = item.relative_to(root).as_posix()
+        rel_path = item.relative_to(root)
+        if any(part.startswith(".") for part in rel_path.parts):
+            continue
+        rel = rel_path.as_posix()
         files.append(
             {
                 "path": rel,
@@ -141,9 +144,14 @@ async def list_workspace_files() -> dict[str, Any]:
 @router.get("/workspace/files/{file_path:path}", dependencies=[Depends(verify_api_key)])
 async def download_workspace_file(file_path: str) -> FileResponse:
     """Download a file from the local chat workspace."""
-    root = get_workspace_root()
+    root = get_workspace_root().resolve()
     cleaned = (file_path or "").strip().replace("\\", "/").lstrip("/")
-    if not cleaned or ".." in cleaned.split("/"):
+    if (
+        not cleaned
+        or "\x00" in cleaned
+        or ":" in cleaned
+        or any(seg in ("", ".", "..") or seg.startswith(".") for seg in cleaned.split("/"))
+    ):
         raise HTTPException(status_code=400, detail="Invalid workspace file path")
     target = (root / cleaned).resolve()
     try:

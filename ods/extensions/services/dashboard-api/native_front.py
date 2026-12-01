@@ -226,17 +226,76 @@ async def _send_json_response(
 
 
 _SITE_ID_RE = re.compile(r"^site-[a-f0-9]{24}$")
+_SAFE_CHANGE_FILE_RE = re.compile(r"^[A-Za-z0-9_.-]+\.json$")
+
+
+def _load_site_manifest(workspace_root: Path, site_id: str) -> tuple[Path, dict[str, Any]] | None:
+    """Load and validate the recorded per-site snapshot manifest for site_id."""
+    snapshots_root = (workspace_root / ".ods_snapshots").resolve()
+    snap_manifest = (snapshots_root / site_id / "__ods_manifest__.json").resolve()
+    if not snap_manifest.is_relative_to(snapshots_root) or not snap_manifest.is_file():
+        return None
+    try:
+        data = json.loads(snap_manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict) or data.get("siteId") != site_id:
+        return None
+    return snap_manifest, data
+
+
+def _resolve_site_project_root(workspace_root: Path, manifest_data: dict[str, Any]) -> Path | None:
+    """Resolve the recorded workspace project directory for a site manifest, failing closed."""
+    rel_dir = str(manifest_data.get("relativeDirectory") or "").strip().replace("\\", "/").strip("/")
+    if not rel_dir:
+        return None
+    ws_resolved = workspace_root.resolve()
+    if rel_dir == "workspace":
+        return ws_resolved if ws_resolved.is_dir() else None
+    if "\x00" in rel_dir or ":" in rel_dir:
+        return None
+    segments = rel_dir.split("/")
+    if any(seg in ("", ".", "..", ".ods_snapshots") or seg.startswith(".") for seg in segments):
+        return None
+    project_root = (ws_resolved / rel_dir).resolve()
+    if not project_root.is_relative_to(ws_resolved) or not project_root.is_dir():
+        return None
+    return project_root
 
 
 async def _handle_pixel_preview(scope: Scope, send: Send, path: str) -> bool:
-    """Serve sandboxed workspace preview files and manifests on Windows Desktop.
+    """Serve sandboxed workspace preview files and manifests bound strictly to their siteId.
 
     Returns True if the request was handled, False if it was not a /pixel-preview path.
     """
     if path != "/pixel-preview" and not path.startswith("/pixel-preview/"):
         return False
 
-    parts = [p for p in path.split("/") if p]
+    method = str(scope.get("method") or "GET").upper()
+    if method not in ("GET", "HEAD"):
+        await _send_json_response(
+            send,
+            405,
+            {"detail": "Method Not Allowed"},
+            extra_headers=[(b"allow", b"GET, HEAD"), (b"cache-control", b"no-store")],
+        )
+        return True
+
+    raw_path = scope.get("raw_path")
+    raw_str = raw_path.decode("latin-1") if isinstance(raw_path, (bytes, bytearray)) else path
+    unquoted_raw = unquote(raw_str)
+    if (
+        "\x00" in unquoted_raw
+        or "\\" in unquoted_raw
+        or ":" in unquoted_raw
+        or any(seg in (".", "..") for seg in unquoted_raw.split("/"))
+    ):
+        await _send_json_response(
+            send, 404, {"detail": "Not Found"}, extra_headers=[(b"cache-control", b"no-store")]
+        )
+        return True
+
+    parts = [p for p in unquote(path).split("/") if p]
     if len(parts) < 2 or not _SITE_ID_RE.fullmatch(parts[1]):
         await _send_json_response(
             send, 404, {"detail": "Not Found"}, extra_headers=[(b"cache-control", b"no-store")]
@@ -244,41 +303,58 @@ async def _handle_pixel_preview(scope: Scope, send: Send, path: str) -> bool:
         return True
 
     _site_id = parts[1]
-    rel = "/".join(parts[2:])
+    rel_parts = parts[2:]
+    if any(seg in (".", "..", ".ods_snapshots") or "\x00" in seg or "\\" in seg or ":" in seg for seg in rel_parts):
+        await _send_json_response(
+            send, 404, {"detail": "Not Found"}, extra_headers=[(b"cache-control", b"no-store")]
+        )
+        return True
+    rel = "/".join(rel_parts)
 
     from native_llm import get_workspace_root
     workspace_root = get_workspace_root()
 
-    # 1. Workspace Manifest for PortalWorkspace
-    if rel == "__ods_manifest__.json":
-        snap_manifest = workspace_root / ".ods_snapshots" / _site_id / "__ods_manifest__.json"
-        manifest_file = snap_manifest if snap_manifest.is_file() else (workspace_root.parent / "workspace_manifest.json")
-        if manifest_file.is_file():
-            try:
-                data = manifest_file.read_bytes()
-                headers = [
-                    (b"content-type", b"application/json; charset=utf-8"),
-                    (b"content-length", str(len(data)).encode("ascii")),
-                    (b"cache-control", b"no-store"),
-                    *SECURITY_HEADERS,
-                ]
-                await send({"type": "http.response.start", "status": 200, "headers": headers})
-                await send({"type": "http.response.body", "body": data})
-                return True
-            except Exception:
-                pass
+    site_record = _load_site_manifest(workspace_root, _site_id)
+    if site_record is None:
         await _send_json_response(
-            send, 404, {"detail": "Snapshot unavailable"}, extra_headers=[(b"cache-control", b"no-store")]
+            send, 404, {"detail": "Not Found"}, extra_headers=[(b"cache-control", b"no-store")]
         )
         return True
+    snap_manifest, manifest_data = site_record
 
-    # 2. Workspace Changes for PixelSnapshotChanges
+    # 1. Workspace Manifest for PortalWorkspace (strictly for this siteId)
+    if rel == "__ods_manifest__.json":
+        try:
+            data = snap_manifest.read_bytes()
+            headers = [
+                (b"content-type", b"application/json; charset=utf-8"),
+                (b"content-length", str(len(data)).encode("ascii")),
+                (b"cache-control", b"no-store"),
+                *SECURITY_HEADERS,
+            ]
+            await send({"type": "http.response.start", "status": 200, "headers": headers})
+            await send({"type": "http.response.body", "body": b"" if method == "HEAD" else data})
+            return True
+        except OSError:
+            await _send_json_response(
+                send, 404, {"detail": "Snapshot unavailable"}, extra_headers=[(b"cache-control", b"no-store")]
+            )
+            return True
+
+    # 2. Workspace Changes for PixelSnapshotChanges (strictly inside this siteId's changes dir)
     if rel.startswith("__ods_changes__/"):
-        target_name = rel[len("__ods_changes__/"):].split("/")[-1]
-        changes_file = workspace_root / ".ods_snapshots" / _site_id / "__ods_changes__" / target_name
-        if not changes_file.is_file():
-            changes_file = workspace_root / ".ods_snapshots" / _site_id / "__ods_changes__" / "initial.json"
-        if changes_file.is_file():
+        sub_rel = rel[len("__ods_changes__/"):]
+        if "/" in sub_rel or not _SAFE_CHANGE_FILE_RE.fullmatch(sub_rel) or ".." in sub_rel:
+            await _send_json_response(
+                send, 404, {"detail": "Changes unavailable"}, extra_headers=[(b"cache-control", b"no-store")]
+            )
+            return True
+        changes_dir = (workspace_root / ".ods_snapshots" / _site_id / "__ods_changes__").resolve()
+        changes_file = (changes_dir / sub_rel).resolve()
+        if not changes_file.is_relative_to(changes_dir) or not changes_file.is_file():
+            fallback_changes = (changes_dir / "initial.json").resolve()
+            changes_file = fallback_changes if (fallback_changes.is_relative_to(changes_dir) and fallback_changes.is_file()) else changes_file
+        if changes_file.is_relative_to(changes_dir) and changes_file.is_file():
             try:
                 data = changes_file.read_bytes()
                 headers = [
@@ -288,39 +364,31 @@ async def _handle_pixel_preview(scope: Scope, send: Send, path: str) -> bool:
                     *SECURITY_HEADERS,
                 ]
                 await send({"type": "http.response.start", "status": 200, "headers": headers})
-                await send({"type": "http.response.body", "body": data})
+                await send({"type": "http.response.body", "body": b"" if method == "HEAD" else data})
                 return True
-            except Exception:
+            except OSError:
                 pass
         await _send_json_response(
             send, 404, {"detail": "Changes unavailable"}, extra_headers=[(b"cache-control", b"no-store")]
         )
         return True
 
-    # 3. Workspace static files
-    target_rel = "index.html" if rel in ("", "index.html", "__ods_view__.html") else rel
-    target_file = (workspace_root / target_rel).resolve()
-    if not target_file.is_file():
-        # Check if project relativeDirectory or workspace contains file
-        snap_manifest = workspace_root / ".ods_snapshots" / _site_id / "__ods_manifest__.json"
-        if snap_manifest.is_file():
-            try:
-                for cand in workspace_root.glob(f"**/{target_rel}"):
-                    if cand.is_file():
-                        target_file = cand.resolve()
-                        break
-            except Exception:
-                pass
-
-    try:
-        target_file.relative_to(workspace_root.resolve())
-    except (ValueError, RuntimeError):
+    # 3. Project-scoped static files (never searches workspace globally or falls back to workspace root)
+    project_root = _resolve_site_project_root(workspace_root, manifest_data)
+    if project_root is None:
         await _send_json_response(
             send, 404, {"detail": "Not Found"}, extra_headers=[(b"cache-control", b"no-store")]
         )
         return True
 
-    if not target_file.is_file():
+    target_rel = "index.html" if rel in ("", "index.html", "__ods_view__.html") else rel
+    target_file = (project_root / target_rel).resolve()
+    snapshots_root = (workspace_root / ".ods_snapshots").resolve()
+    if (
+        not target_file.is_relative_to(project_root)
+        or target_file.is_relative_to(snapshots_root)
+        or not target_file.is_file()
+    ):
         await _send_json_response(
             send, 404, {"detail": "Not Found"}, extra_headers=[(b"cache-control", b"no-store")]
         )
@@ -352,7 +420,7 @@ async def _handle_pixel_preview(scope: Scope, send: Send, path: str) -> bool:
         (b"x-content-type-options", b"nosniff"),
     ]
     await send({"type": "http.response.start", "status": 200, "headers": headers})
-    await send({"type": "http.response.body", "body": content})
+    await send({"type": "http.response.body", "body": b"" if method == "HEAD" else content})
     return True
 
 
@@ -387,9 +455,24 @@ class DashboardGate:
                 message = {**message, "headers": existing}
             await send(message)
 
-        # 3. Serve sandboxed workspace /pixel-preview in Windows Desktop profile
-        if await _handle_pixel_preview(scope, send, path):
-            return
+        # 3. Enforce dashboard gate on sandboxed /pixel-preview requests and serve locally
+        if path == "/pixel-preview" or path.startswith("/pixel-preview/"):
+            if not (is_trusted_local_request(scope) or _has_valid_dashboard_session(scope)):
+                await _send_json_response(
+                    send,
+                    401,
+                    {
+                        "detail": "Dashboard sign-in required.",
+                        "code": "dashboard_auth_required",
+                    },
+                    extra_headers=[
+                        (b"x-ods-sign-in", b"required"),
+                        (b"cache-control", b"no-store"),
+                    ],
+                )
+                return
+            if await _handle_pixel_preview(scope, send, path):
+                return
 
         # 4. Enforce gate and inject server-side Bearer key on protected API routes
         if _is_protected_api_path(path):

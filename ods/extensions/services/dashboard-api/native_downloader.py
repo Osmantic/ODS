@@ -192,11 +192,40 @@ def write_sidecar_stamp(model_path: Path, sha256_hash: str) -> None:
     stamp_path.write_text(json.dumps(stamp_data, indent=2), encoding="utf-8")
 
 
+def _validate_model_filename(name: str, models_dir: Path) -> Path:
+    """Validate that name is a flat, safe filename strictly inside models_dir."""
+    cleaned = (name or "").strip()
+    if (
+        not cleaned
+        or cleaned in (".", "..")
+        or cleaned.startswith("-")
+        or "/" in cleaned
+        or "\\" in cleaned
+        or ":" in cleaned
+        or "\x00" in cleaned
+    ):
+        raise ValueError(f"Unsafe model filename: {name!r}")
+    root = models_dir.resolve()
+    target = (root / cleaned).resolve()
+    if target.parent != root or not target.is_relative_to(root):
+        raise ValueError(f"Model path escapes models directory: {name!r}")
+    return target
+
+
+def _validate_download_url(url: str) -> str:
+    """Require an HTTPS URL with no whitespace or control characters."""
+    cleaned = (url or "").strip()
+    if not cleaned.startswith("https://") or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        raise ValueError(f"Download URL must use https://: {url!r}")
+    return cleaned
+
+
 def _resolve_content_length(url: str) -> int:
     """Query Content-Length of the final target file via curl HEAD request."""
     try:
+        safe_url = _validate_download_url(url)
         res = subprocess.run(
-            ["curl.exe", "-sI", "-L", "--connect-timeout", "10", url],
+            ["curl.exe", "-sI", "-L", "--connect-timeout", "10", "--", safe_url],
             capture_output=True,
             text=True,
             timeout=25,
@@ -305,6 +334,7 @@ def _worker_download_plan(
                     "30",
                     "-o",
                     str(part_file),
+                    "--",
                     url,
                 ]
                 proc = subprocess.Popen(
@@ -400,6 +430,8 @@ def start_native_model_download(
         if _active_download_thread is not None and _active_download_thread.is_alive():
             raise RuntimeError("Another model download is currently in progress")
 
+        models_dir = get_models_directory()
+
         # Build download plan: list of (filename, url, sha256)
         plan: list[tuple[str, str, str]] = []
         if gguf_parts:
@@ -408,12 +440,15 @@ def start_native_model_download(
                 url = p.get("url") or ""
                 sha = p.get("sha256") or ""
                 if fn and url:
-                    plan.append((fn, url, sha))
+                    safe_path = _validate_model_filename(fn, models_dir)
+                    plan.append((safe_path.name, _validate_download_url(url), sha))
         elif gguf_file and gguf_url:
-            plan.append((gguf_file, gguf_url, expected_sha256))
+            safe_path = _validate_model_filename(gguf_file, models_dir)
+            plan.append((safe_path.name, _validate_download_url(gguf_url), expected_sha256))
 
         if mmproj and mmproj.get("file") and mmproj.get("url"):
-            plan.append((mmproj["file"], mmproj["url"], mmproj.get("sha256") or ""))
+            safe_mm = _validate_model_filename(mmproj["file"], models_dir)
+            plan.append((safe_mm.name, _validate_download_url(mmproj["url"]), mmproj.get("sha256") or ""))
 
         if not plan:
             raise ValueError("No valid artifacts specified for download")
@@ -462,15 +497,14 @@ def cancel_native_model_download() -> dict[str, Any]:
 def delete_native_model_file(filename: str, parts: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Delete local GGUF file and its sidecar stamp."""
     models_dir = get_models_directory()
-    targets = [filename]
+    target_paths = [_validate_model_filename(filename, models_dir)]
     if parts:
         for p in parts:
             if isinstance(p, dict) and p.get("file"):
-                targets.append(p["file"])
+                target_paths.append(_validate_model_filename(str(p["file"]), models_dir))
 
     deleted_count = 0
-    for target_name in targets:
-        path = models_dir / target_name
+    for path in target_paths:
         stamp = Path(f"{path}.sha256.json")
         part = Path(f"{path}.part")
         for f in (path, stamp, part):
