@@ -4,54 +4,46 @@
 #
 # Backend choice: Vulkan, not SYCL.
 #   llama.cpp's Vulkan build drives Arc / Arc Pro through the Mesa ANV driver
-#   and needs nothing beyond the kernel DRM driver (i915 or xe) plus a Vulkan
-#   ICD. The SYCL build additionally needs the oneAPI Level Zero runtime on the
-#   host, which is a separate install and is frequently absent — when it is,
-#   a SYCL container starts and silently falls back to CPU.
+#   shipped in the image and needs only the kernel DRM driver (i915 or xe) on
+#   the host. The SYCL build also needs the oneAPI Level Zero runtime on the
+#   host; without it a SYCL container starts and silently falls back to CPU.
+#   GPU_BACKEND=sycl keeps the separate SYCL overlay (docker-compose.arc.yml).
 #
-#   If you deliberately want the SYCL build, install Level Zero
-#   (intel-level-zero-gpu + libze1) and set in .env:
-#     LLAMA_SERVER_IMAGE=ghcr.io/ggml-org/llama.cpp:server-intel-b8248
-#   then re-add ONEAPI_DEVICE_SELECTOR=level_zero:gpu and SYCL_CACHE_PERSISTENT=1
-#   to the llama-server environment below.
+# Image: the same pinned llama.cpp Vulkan release as docker-compose.amd.yml
+#   (b9014, recorded in config/dependency-lock.json and pre-pulled by
+#   installers/phases/08-images.sh). Like the AMD overlay it ignores
+#   LLAMA_SERVER_IMAGE, which a model profile can set to another backend's
+#   image. Validated on 2x Arc Pro B70 (Battlemage G31, xe driver).
 #
 # Supported hardware:
-#   Battlemage — Arc B580/B570, Arc Pro B60  (xe driver)
-#   Alchemist  — Arc A770/A750/A380          (i915, or xe on newer kernels)
+#   Battlemage — Arc B580/B570, Arc Pro B50/B60/B65/B70  (xe driver)
+#   Alchemist  — Arc A770/A750/A380/A310                 (i915, or xe on newer kernels)
 #
-# Host prerequisites (Ubuntu/Debian):
-#   apt install mesa-vulkan-drivers vulkan-tools intel-opencl-icd
-#   usermod -aG video,render $USER   (then re-login)
-#   # Verify: vulkaninfo --summary | grep -i arc
-#
-# Note: RENDER_GID must match the host's `render` group (getent group render),
-# not the compose default — the container needs it to open /dev/dri/renderD*.
+# Host prerequisites: the i915 or xe kernel driver, and the user in the video
+# and render groups (usermod -aG video,render $USER, then re-login).
+# RENDER_GID must match the host's `render` group (getent group render).
 
 services:
   llama-server:
-    image: ${LLAMA_SERVER_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-vulkan}
+    image: ghcr.io/ggml-org/llama.cpp:server-vulkan-b9014@sha256:15c30b560d61ead1e08bee837503203a776fd968736118e313240c32157fd973
     devices:
       - /dev/dri:/dev/dri
     group_add:
       - "${VIDEO_GID:-44}"
       - "${RENDER_GID:-992}"
     environment:
-      # Pin the model to specific GPU(s). An EMPTY value is a hard startup
-      # error ("invalid device:"), so the fallback must name a real device —
-      # never leave it blank. Vulkan0 is correct on a machine whose only GPU
-      # is the discrete card; on any host with an iGPU the iGPU may enumerate
-      # first, so set LLAMA_ARG_DEVICE in .env to the right index. Confirm
-      # with `--list-devices` inside the container, and re-confirm after
-      # adding or moving a card — the ordering is not stable.
+      # The Vulkan device that runs the model. The installer writes the first
+      # discrete Intel card here (installers/lib/detection.sh), skipping an
+      # iGPU that enumerates before it, and keeps a value the owner set.
+      # Confirm with `llama-server --list-devices` inside the container after
+      # adding or moving a card. An empty value is a startup error, so the
+      # fallback names a device.
       - LLAMA_ARG_DEVICE=${LLAMA_ARG_DEVICE:-Vulkan0}
+      # One card runs the whole model unless the owner chooses a split; the
+      # installer sizes the tier from that one card's memory in this case.
       - LLAMA_ARG_SPLIT_MODE=${LLAMA_ARG_SPLIT_MODE:-none}
-
-    # Device selection is done above rather than via GGML_VK_VISIBLE_DEVICES:
-    # dGPU (Vulkan0) and the iGPU (Vulkan1) and llama.cpp picks the discrete
-    # card. Do NOT add GGML_VK_VISIBLE_DEVICES here as an empty passthrough —
-    # ggml treats the variable as set-but-empty and reports zero devices,
-    # silently dropping the whole model to CPU. Set it only to a real index
-    # (e.g. "0"), after confirming ordering with `--list-devices`.
+    # Do not pass GGML_VK_VISIBLE_DEVICES through empty: ggml treats a set but
+    # empty value as zero devices and silently runs the model on the CPU.
     command:
       - --model
       - /models/${GGUF_FILE:-Qwen3.5-9B-Q4_K_M.gguf}
@@ -87,13 +79,7 @@ services:
 
   dashboard-api:
     environment:
-      # Kept as "sycl" only because that is the value the rest of the stack has
-      # been configured against; it does not switch on any Intel-specific code.
-      # dashboard-api's _get_raw_gpus() (routers/gpu.py) handles apple and amd
-      # and otherwise falls through to NVIDIA→AMD probes, so there is no Intel
-      # path yet and the dashboard GPU panel stays empty regardless of this
-      # value. Fixing that needs an Intel branch in extensions/services/
-      # dashboard-api/gpu.py plus an image rebuild.
+      # dashboard-api reads Intel GPUs from sysfs for GPU_BACKEND intel or sycl.
       - GPU_BACKEND=sycl
     volumes:
       - /sys/class/drm:/sys/class/drm:ro

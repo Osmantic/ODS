@@ -169,7 +169,7 @@ def build_of(ref: str) -> str:
 
 def check_other_backends(errors: list[str]) -> None:
     """Keep every backend on its own explicit release, including native pins."""
-    intel = compose_default("docker-compose.intel.yml")
+    intel = compose_image("docker-compose.intel.yml")
     apple_match = re.search(r"^\s*image:\s*(\S+)", (ROOT_DIR / "docker-compose.apple.yml").read_text(encoding="utf-8"), re.M)
     apple = apple_match.group(1) if apple_match else ""
     refs = (
@@ -261,8 +261,22 @@ def check_other_backends(errors: list[str]) -> None:
         text = (ROOT_DIR / name).read_text(encoding="utf-8")
         if re.search(r"^\s*-\s*SYCL_CACHE_PERSISTENT=", text, re.M):
             errors.append(f"{name}: must not pass SYCL_CACHE_PERSISTENT to llama-server")
-        if "ONEAPI_DEVICE_SELECTOR=${ONEAPI_DEVICE_SELECTOR:-level_zero:gpu}" not in text:
-            errors.append(f"{name}: ONEAPI_DEVICE_SELECTOR must come from .env (level_zero:0 on multi-GPU hosts)")
+    # SYCL (Arc) selects its GPU through Level Zero; the Intel overlay is the
+    # Vulkan build, which selects it with LLAMA_ARG_DEVICE instead.
+    arc_text = (ROOT_DIR / "docker-compose.arc.yml").read_text(encoding="utf-8")
+    if "ONEAPI_DEVICE_SELECTOR=${ONEAPI_DEVICE_SELECTOR:-level_zero:gpu}" not in arc_text:
+        errors.append("docker-compose.arc.yml: ONEAPI_DEVICE_SELECTOR must come from .env (level_zero:0 on multi-GPU hosts)")
+    intel_text = (ROOT_DIR / "docker-compose.intel.yml").read_text(encoding="utf-8")
+    if not compose_image("docker-compose.intel.yml").startswith("ghcr.io/ggml-org/llama.cpp:server-vulkan-"):
+        errors.append("docker-compose.intel.yml: must pin the official server-vulkan-* llama.cpp image")
+    if "ONEAPI_DEVICE_SELECTOR" in intel_text:
+        errors.append("docker-compose.intel.yml: the Vulkan overlay must not set ONEAPI_DEVICE_SELECTOR")
+    if "LLAMA_ARG_DEVICE=${LLAMA_ARG_DEVICE:-" not in intel_text:
+        errors.append("docker-compose.intel.yml: LLAMA_ARG_DEVICE must come from .env")
+    images = (ROOT_DIR / "installers/phases/08-images.sh").read_text(encoding="utf-8")
+    intel_pull = re.search(r'GPU_BACKEND" == "intel" \]\]; then\n(?:\s*#.*\n)*\s*PULL_LIST\+=\("([^|"]+)\|', images)
+    if not intel_pull or intel_pull.group(1) != compose_image("docker-compose.intel.yml"):
+        errors.append("08-images.sh: the Intel pre-pull must be the image docker-compose.intel.yml pins")
     if re.search(r"^SYCL_CACHE_PERSISTENT=", (ROOT_DIR / "installers/phases/06-directories.sh").read_text(encoding="utf-8"), re.M):
         errors.append("06-directories.sh: must not write SYCL_CACHE_PERSISTENT")
 
