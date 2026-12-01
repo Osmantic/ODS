@@ -1,11 +1,13 @@
-"""GPU detection and metrics for NVIDIA, AMD, and Apple Silicon GPUs."""
+"""GPU detection and metrics for NVIDIA, AMD, Intel Arc, and Apple Silicon GPUs."""
 
 import base64
 import json as _json
 import logging
 import os
 import platform
+import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -464,9 +466,197 @@ def get_gpu_info_wsl_host_detailed() -> Optional[list[IndividualGPU]]:
     return result or None
 
 
+# ============================================================================
+# Intel discrete GPUs (Arc Alchemist / Battlemage)
+# ============================================================================
+#
+# The xe driver (Battlemage) publishes no VRAM size or usage in sysfs, and no
+# busy percentage or instantaneous power. What it does publish, and what a
+# container can read through /sys, is:
+#   - hwmon temperatures (labels "pkg", "vram", ...)
+#   - hwmon energy counters in microjoules (label "card")
+#   - per-GT idle residency in milliseconds (tile0/gt0/gtidle, the render GT)
+# Utilization and power are therefore rates over two samples. VRAM total comes
+# from lmem_total_bytes (i915) or the card's published size; VRAM usage is
+# reported as unavailable rather than guessed.
+
+_DRM_SYS = os.environ.get("ODS_DRM_SYS", "/sys/class/drm")
+
+# Same device-ID ranges as installers/lib/detection.sh.
+_INTEL_DISCRETE_ID = re.compile(r"^0x(56[a-c][0-9a-f]|569[0-9a-f]|e2[0-9a-f]{2})$")
+
+# device id -> (marketing name, VRAM MiB; 0 when the SKU ships in several sizes)
+_INTEL_SKUS = {
+    "0xe223": ("Intel Arc Pro B70", 32768),
+    "0xe222": ("Intel Arc Pro B65", 32768),
+    "0xe211": ("Intel Arc Pro B60", 24576),
+    "0xe212": ("Intel Arc Pro B50", 16384),
+    "0xe20b": ("Intel Arc B580", 12288),
+    "0xe20c": ("Intel Arc B570", 10240),
+    "0x56a0": ("Intel Arc A770", 0),
+    "0x56a1": ("Intel Arc A750", 8192),
+    "0x56a5": ("Intel Arc A380", 6144),
+    "0x56a6": ("Intel Arc A310", 4096),
+}
+
+# Last counter sample per card: base path -> (monotonic seconds, idle ms, energy uJ)
+_INTEL_COUNTERS: dict[str, tuple[float, Optional[int], Optional[int]]] = {}
+_INTEL_PRIME_SECONDS = 0.25
+
+
+def _intel_discrete_cards() -> list[str]:
+    """Sysfs device dirs of Intel discrete GPUs, in DRM card order."""
+    import glob as _glob
+
+    def card_number(path: str) -> int:
+        match = re.search(r"card(\d+)/device$", path)
+        return int(match.group(1)) if match else 0
+
+    cards = []
+    for base in sorted(_glob.glob(f"{_DRM_SYS}/card*/device"), key=card_number):
+        if _read_sysfs(f"{base}/vendor") != "0x8086":
+            continue
+        if _INTEL_DISCRETE_ID.match(_read_sysfs(f"{base}/device") or ""):
+            cards.append(base)
+    return cards
+
+
+def _intel_hwmon_value(hwmon_dir: Optional[str], kind: str, labels: tuple[str, ...]) -> Optional[int]:
+    """First `{kind}N_input` whose label matches, in the order of `labels`."""
+    import glob as _glob
+    if not hwmon_dir:
+        return None
+    by_label: dict[str, str] = {}
+    for label_path in sorted(_glob.glob(f"{hwmon_dir}/{kind}*_label")):
+        label = _read_sysfs(label_path)
+        if label:
+            by_label.setdefault(label.lower(), label_path[: -len("_label")] + "_input")
+    for wanted in labels:
+        path = by_label.get(wanted)
+        value = _read_sysfs(path) if path else None
+        if value and value.lstrip("-").isdigit():
+            return int(value)
+    return None
+
+
+def _intel_idle_ms(base: str) -> Optional[int]:
+    """Idle residency of the render/compute GT (tile0/gt0), in ms."""
+    import glob as _glob
+    paths = sorted(_glob.glob(f"{base}/tile*/gt*/gtidle"))
+    render = [p for p in paths if (_read_sysfs(f"{p}/name") or "").endswith("-rc")]
+    for path in render or paths[:1]:
+        value = _read_sysfs(f"{path}/idle_residency_ms")
+        if value and value.isdigit():
+            return int(value)
+    # i915 (Alchemist) exposes RC6 residency on the card instead.
+    value = _read_sysfs(f"{base}/drm/{os.path.basename(os.path.dirname(base))}/gt/gt0/rc6_residency_ms")
+    return int(value) if value and value.isdigit() else None
+
+
+def _intel_counters(base: str) -> tuple[float, Optional[int], Optional[int]]:
+    hwmon = _find_hwmon_dir(base)
+    energy = _intel_hwmon_value(hwmon, "energy", ("card", "pkg"))
+    return time.monotonic(), _intel_idle_ms(base), energy
+
+
+def _intel_rates(previous, current) -> tuple[Optional[int], Optional[float]]:
+    """(busy %, watts) between two counter samples, or None where unknown."""
+    t0, idle0, energy0 = previous
+    t1, idle1, energy1 = current
+    elapsed = t1 - t0
+    if elapsed <= 0:
+        return None, None
+    busy = None
+    if idle0 is not None and idle1 is not None and idle1 >= idle0:
+        idle_fraction = (idle1 - idle0) / (elapsed * 1000)
+        busy = int(round(min(max(1 - idle_fraction, 0.0), 1.0) * 100))
+    power = None
+    if energy0 is not None and energy1 is not None and energy1 >= energy0:
+        power = round((energy1 - energy0) / 1e6 / elapsed, 1)
+    return busy, power
+
+
+def _intel_vram_total_mb(base: str, device_id: str) -> int:
+    lmem = _read_sysfs(f"{base}/lmem_total_bytes")
+    if lmem and lmem.isdigit() and int(lmem) > 0:
+        return int(lmem) // (1024 * 1024)
+    return _INTEL_SKUS.get(device_id, ("", 0))[1]
+
+
+def get_gpu_info_intel_detailed() -> Optional[list[IndividualGPU]]:
+    """Return one IndividualGPU per Intel discrete GPU (Arc Alchemist / Battlemage)."""
+    cards = _intel_discrete_cards()
+    if not cards:
+        return None
+
+    # Rates need two samples. The first call samples every card once and waits
+    # briefly; later calls (the 5 s history poll) reuse the previous sample.
+    samples = {base: _intel_counters(base) for base in cards}
+    unprimed = [base for base in cards if base not in _INTEL_COUNTERS]
+    if unprimed:
+        for base in unprimed:
+            _INTEL_COUNTERS[base] = samples[base]
+        time.sleep(_INTEL_PRIME_SECONDS)
+        for base in unprimed:
+            samples[base] = _intel_counters(base)
+
+    assignment = decode_gpu_assignment()
+    uuid_service_map = _build_uuid_service_map(assignment) if assignment else {}
+
+    gpus: list[IndividualGPU] = []
+    for idx, base in enumerate(cards):
+        device_id = _read_sysfs(f"{base}/device") or ""
+        busy, power_w = _intel_rates(_INTEL_COUNTERS[base], samples[base])
+        _INTEL_COUNTERS[base] = samples[base]
+        temp_milli = _intel_hwmon_value(_find_hwmon_dir(base), "temp", ("pkg", "vram"))
+        temp = temp_milli // 1000 if temp_milli else 0
+        pci_slot = os.path.basename(os.path.realpath(base))
+        gpu_uuid = f"intel-{pci_slot}"
+        gpus.append(IndividualGPU(
+            index=idx,
+            uuid=gpu_uuid,
+            name=_INTEL_SKUS.get(device_id, (f"Intel Arc ({device_id})", 0))[0],
+            memory_used_mb=0,
+            memory_total_mb=_intel_vram_total_mb(base, device_id),
+            memory_percent=0.0,
+            utilization_percent=busy or 0,
+            temperature_c=temp,
+            power_w=power_w,
+            memory_type="discrete",
+            assigned_services=uuid_service_map.get(gpu_uuid, []),
+            memory_usage_available=False,
+            utilization_available=busy is not None,
+            temperature_available=temp > 0,
+        ))
+    return gpus
+
+
+def get_gpu_info_intel() -> Optional[GPUInfo]:
+    """Intel GPU summary for status and model fit.
+
+    llama.cpp runs the model on the one card named by LLAMA_ARG_DEVICE unless
+    LLAMA_ARG_SPLIT_MODE splits it, so with several cards and no split the
+    capacity a model can use is one card, not their sum.
+    """
+    gpus = get_gpu_info_intel_detailed()
+    if not gpus:
+        return None
+    split_mode = (_live_env_value("LLAMA_ARG_SPLIT_MODE") or "none").strip().lower()
+    if len(gpus) > 1 and split_mode in {"", "none"}:
+        info = aggregate_gpu_details([max(gpus, key=lambda gpu: gpu.memory_total_mb)], "intel")
+        info.gpu_count = len(gpus)
+        return info
+    return aggregate_gpu_details(gpus, "intel")
+
+
 def get_gpu_info() -> Optional[GPUInfo]:
     """Get GPU metrics. Tries the configured backend first, then auto-detects."""
     gpu_backend = os.environ.get("GPU_BACKEND", "").lower()
+
+    if gpu_backend in {"intel", "sycl"}:
+        info = get_gpu_info_intel()
+        if info:
+            return info
 
     if gpu_backend == "amd":
         try:
