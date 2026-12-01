@@ -220,6 +220,7 @@ tests/test-port-ollama-detection.sh
 tests/test-postflight-docker-context.sh
 tests/test-pre-download-tier-noninteractive.sh
 tests/test-preflight.sh
+tests/test-intel-gpu-selection.sh
 tests/test-preflight-intel-backend.sh
 tests/test-preset-compatibility.sh
 tests/test-preset-diff.sh

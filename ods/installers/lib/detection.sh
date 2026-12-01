@@ -503,50 +503,28 @@ detect_gpu() {
     # NOTE: keyed on vendor/device, not the lspci marketing string — current pci.ids
     # renders Battlemage as "Battlemage G31 [Intel Graphics]" with no "Arc" in it, so a
     # name-based gate misses the card entirely and silently falls through to CPU mode.
-    local intel_card_dirs=()
-    for card_dir in "$_drm_sys"/card*/device; do
-        [[ -d "$card_dir" ]] || continue
-        local _vendor _device
-        _vendor=$(cat "$card_dir/vendor" 2>/dev/null) || continue
-        _device=$(cat "$card_dir/device" 2>/dev/null) || continue
-        # Intel vendor 0x8086; discrete: 0x56a0-0x56c1 (Alchemist), 0x5690-0x569f (DG2), 0xe2xx (Battlemage)
-        if [[ "$_vendor" == "0x8086" ]] && [[ "$_device" =~ ^0x(56[a-c][0-9a-f]|569[0-9a-f]|e2[0-9a-f][0-9a-f])$ ]]; then
-            intel_card_dirs+=("$card_dir")
-        fi
-    done
-
-    if [[ ${#intel_card_dirs[@]} -gt 0 ]]; then
+    # GPU_VRAM is the memory the model can use: llama-server runs it on one card
+    # (LLAMA_ARG_DEVICE) unless the owner chose a split (installers/lib/intel-gpu.sh).
+    declare -F intel_gpu_selection >/dev/null 2>&1 \
+        || . "$(dirname "${BASH_SOURCE[0]}")/intel-gpu.sh"
+    local _intel_selection
+    if _intel_selection=$(ODS_DRM_SYS="$_drm_sys" intel_gpu_selection); then
+        local _intel_device _intel_model_vram _intel_total_vram _intel_count _intel_note
+        IFS='|' read -r _intel_device _intel_model_vram _intel_total_vram _intel_count _intel_note <<< "$_intel_selection"
         GPU_BACKEND="intel"
         GPU_MEMORY_TYPE="discrete"
-        GPU_COUNT=${#intel_card_dirs[@]}
-        local _intel_total_vram=0 _card_vram _vram_bytes
-        for card_dir in "${intel_card_dirs[@]}"; do
-            _device=$(cat "$card_dir/device" 2>/dev/null) || continue
-            [[ -z "${GPU_DEVICE_ID:-}" ]] && GPU_DEVICE_ID="$_device"
-            _vram_bytes=$(cat "$card_dir/lmem_total_bytes" 2>/dev/null) || _vram_bytes=0
-            _card_vram=$(( _vram_bytes / 1048576 ))
-            # The xe driver exposes no lmem_total_bytes. Fall back to the per-SKU size;
-            # do NOT read the PCI BAR, whose resizable aperture overstates real VRAM.
-            if [[ "$_card_vram" -eq 0 ]]; then
-                case "$_device" in
-                    0xe222|0xe223) _card_vram=32768 ;;  # Arc Pro B65 / B70
-                    0xe211)        _card_vram=24576 ;;  # Arc Pro B60
-                    0xe212)        _card_vram=16384 ;;  # Arc Pro B50
-                    0xe20b)        _card_vram=12288 ;;  # Arc B580
-                    0xe20c)        _card_vram=10240 ;;  # Arc B570
-                esac
-            fi
-            _intel_total_vram=$(( _intel_total_vram + _card_vram ))
-        done
-        GPU_VRAM=$_intel_total_vram
-        if [[ -f "${intel_card_dirs[0]}/product_name" ]]; then
-            GPU_NAME=$(cat "${intel_card_dirs[0]}/product_name" 2>/dev/null) || GPU_NAME="Intel Arc"
-        else
-            GPU_NAME=$(lspci 2>/dev/null | grep -i 'VGA.*Intel' | grep -viE 'Lake|UHD|Iris' | sed 's/.*: //' | head -1)
-            [[ -z "$GPU_NAME" ]] && GPU_NAME="Intel Arc ($GPU_DEVICE_ID)"
-        fi
+        GPU_COUNT=$_intel_count
+        GPU_VRAM=$_intel_model_vram
+        INTEL_LLAMA_ARG_DEVICE=$_intel_device
+        local _idx _slot _dev _discrete _mb
+        while IFS='|' read -r _idx _slot _dev _discrete _mb; do
+            if [[ "$_discrete" == "1" ]]; then GPU_DEVICE_ID="$_dev"; break; fi
+        done <<< "$(ODS_DRM_SYS="$_drm_sys" intel_gpu_cards)"
+        GPU_NAME=$(lspci 2>/dev/null | grep -i 'VGA.*Intel' | grep -viE 'Lake|UHD|Iris' | sed 's/.*: //' | head -1)
+        [[ -z "$GPU_NAME" ]] && GPU_NAME="Intel Arc ($GPU_DEVICE_ID)"
         [[ $GPU_COUNT -gt 1 ]] && GPU_NAME="${GPU_NAME} x ${GPU_COUNT}"
-        log "GPU: $GPU_NAME (${GPU_VRAM}MB total VRAM across ${GPU_COUNT} card(s), Intel discrete)"
+        [[ -n "$_intel_note" ]] && warn "$_intel_note"
+        log "GPU: $GPU_NAME (${GPU_COUNT} card(s), ${_intel_total_vram}MB total; model runs on ${_intel_device} with ${GPU_VRAM}MB, Intel discrete)"
         return 0
     fi
 
