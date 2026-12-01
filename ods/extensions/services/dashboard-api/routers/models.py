@@ -3380,7 +3380,12 @@ def _activate_model(model_id: str, body: dict[str, Any] | None, *, chat_template
 
     from config import WINDOWS_DESKTOP_PROFILE
     if WINDOWS_DESKTOP_PROFILE:
-        from native_llm import list_local_gguf_models, restart_native_llama_server
+        from native_llm import (
+            clear_last_effective_llama_context,
+            get_last_effective_llama_context,
+            list_local_gguf_models,
+            restart_native_llama_server,
+        )
         installed = list_local_gguf_models()
         matched = None
 
@@ -3434,6 +3439,7 @@ def _activate_model(model_id: str, body: dict[str, Any] | None, *, chat_template
                 )
                 target_context = max_safe_ctx
 
+        clear_last_effective_llama_context()
         restart_ok = restart_native_llama_server(
             model_path=matched["path"],
             context_length=target_context,
@@ -3446,10 +3452,33 @@ def _activate_model(model_id: str, body: dict[str, Any] | None, *, chat_template
                 detail=f"Failed to start native llama-server with model '{matched['filename']}'",
             )
 
+        # Determine the actual effective context (accounting for fallback retries or
+        # server clamping) before writing .env and the activation receipt.
+        effective_context = get_last_effective_llama_context() or target_context
+        try:
+            import config as _cfg
+            raw_llama_port = (
+                os.environ.get("LLAMA_PORT", "").strip()
+                or _cfg.read_live_env_value("LLAMA_PORT").strip()
+                or "8085"
+            )
+            port_num = int(raw_llama_port) if raw_llama_port.isdigit() else 8085
+            with httpx.Client(timeout=1.0) as client:
+                resp = client.get(f"http://127.0.0.1:{port_num}/props")
+                if resp.status_code == 200:
+                    props = resp.json()
+                    default_gen = props.get("default_generation_settings")
+                    if isinstance(default_gen, dict) and isinstance(default_gen.get("n_ctx"), int) and default_gen["n_ctx"] > 0:
+                        effective_context = int(default_gen["n_ctx"])
+                    elif isinstance(props.get("n_ctx"), int) and props["n_ctx"] > 0:
+                        effective_context = int(props["n_ctx"])
+        except Exception:
+            pass
+
         env_updates = {
             "GGUF_FILE": matched["filename"],
             "LLM_MODEL": alias_str,
-            "CTX_SIZE": str(target_context),
+            "CTX_SIZE": str(effective_context),
         }
         updated_env_files: set[Path] = set()
         try:
@@ -3465,21 +3494,6 @@ def _activate_model(model_id: str, body: dict[str, Any] | None, *, chat_template
                 status_code=500,
                 detail=f"Model started but failed to persist configuration: {err}",
             )
-
-        actual_context = target_context
-        try:
-            with httpx.Client(timeout=1.0) as client:
-                port_num = int(os.environ.get("LLAMA_PORT", "8085"))
-                resp = client.get(f"http://127.0.0.1:{port_num}/props")
-                if resp.status_code == 200:
-                    props = resp.json()
-                    default_gen = props.get("default_generation_settings")
-                    if isinstance(default_gen, dict) and isinstance(default_gen.get("n_ctx"), int):
-                        actual_context = int(default_gen["n_ctx"])
-                    elif isinstance(props.get("n_ctx"), int):
-                        actual_context = int(props["n_ctx"])
-        except Exception:
-            pass
 
         selection_path = Path(DATA_DIR) / "selected-model.json" if DATA_DIR else (Path(INSTALL_DIR) / "data" / "selected-model.json")
         selection_record = {
@@ -3498,7 +3512,7 @@ def _activate_model(model_id: str, body: dict[str, Any] | None, *, chat_template
                 "requestedModelId": model_id,
                 "ggufFile": matched["filename"],
                 "activatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "contextLength": actual_context,
+                "contextLength": effective_context,
                 "status": "success",
             }
             receipt_path.write_text(json.dumps(receipt_record, indent=2), encoding="utf-8")
@@ -3510,7 +3524,7 @@ def _activate_model(model_id: str, body: dict[str, Any] | None, *, chat_template
         return {
             "status": "reloaded",
             "model": matched["filename"],
-            "contextLength": actual_context,
+            "contextLength": effective_context,
             "schemaVersion": 1,
         }
 

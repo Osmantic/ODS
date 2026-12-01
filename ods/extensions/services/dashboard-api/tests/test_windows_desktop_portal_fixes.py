@@ -1137,3 +1137,105 @@ def test_restart_native_llama_server_two_failed_attempts_preserve_env_ctx_size(
     assert "CTX_SIZE=4096" in data_env.read_text(encoding="utf-8").splitlines()
     assert "DATA_KEEP=yes" in data_env.read_text(encoding="utf-8").splitlines()
 
+
+def test_activate_model_fallback_retry_persists_effective_4096_context_to_env_and_receipt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """End-to-end _activate_model / load_model + real restart_native_llama_server persists effective 4096 context after 16384 fallback."""
+    install_dir = tmp_path / "install"
+    data_dir = tmp_path / "data"
+    install_dir.mkdir()
+    data_dir.mkdir()
+
+    install_env = install_dir / ".env"
+    data_env = data_dir / ".env"
+    install_env.write_bytes(b"CTX_SIZE=8192\nGGUF_FILE=old.gguf\nINSTALL_KEEP=yes\n")
+    data_env.write_bytes(b"CTX_SIZE=8192\nGGUF_FILE=old.gguf\nDATA_KEEP=yes\n")
+
+    fake_bin = install_dir / "llama-server.exe"
+    fake_bin.write_text("binary", encoding="utf-8")
+    fake_model = data_dir / "target-model.gguf"
+    fake_model.write_text("weights", encoding="utf-8")
+
+    monkeypatch.setattr(config, "WINDOWS_DESKTOP_PROFILE", True)
+    monkeypatch.setattr(config, "INSTALL_DIR", str(install_dir))
+    monkeypatch.setattr(config, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(models, "INSTALL_DIR", str(install_dir))
+    monkeypatch.setattr(models, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(models, "get_gpu_info", lambda: None)
+    monkeypatch.setattr(
+        models,
+        "_find_loadable_model",
+        lambda m: {"id": m, "name": "Target Model", "gguf": "target-model.gguf"},
+    )
+    monkeypatch.setattr(
+        native_llm,
+        "list_local_gguf_models",
+        lambda: [{"filename": "target-model.gguf", "path": str(fake_model)}],
+    )
+    monkeypatch.setattr(native_llm, "find_llama_server_binary", lambda: fake_bin)
+    monkeypatch.setattr(
+        native_llm,
+        "read_windows_user_gpu_preference",
+        lambda: {"mode": "high_performance", "preferenceCode": 2, "preferDiscreteGpu": True},
+    )
+    monkeypatch.setattr(native_llm, "stop_managed_native_llama_server", lambda *a, **kw: None)
+
+    attempts: list[list[str]] = []
+
+    def fake_popen(cmd: list[str], **kwargs):
+        attempts.append(cmd)
+        mock_proc = MagicMock()
+        mock_proc.pid = 7100 + len(attempts)
+        # First attempt at 16384 exits; second attempt at 4096 stays healthy
+        mock_proc.poll.return_value = 1 if len(attempts) == 1 else None
+        return mock_proc
+
+    class FakeLlamaHttpClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def get(self, url: str, **kwargs):
+            if url.endswith("/health"):
+                return MagicMock(status_code=200)
+            if url.endswith("/props"):
+                return MagicMock(
+                    status_code=200,
+                    json=lambda: {"default_generation_settings": {"n_ctx": 4096}},
+                )
+            return MagicMock(status_code=404)
+
+    monkeypatch.setattr("subprocess.Popen", fake_popen)
+    monkeypatch.setattr("httpx.Client", FakeLlamaHttpClient)
+
+    result = models.load_model(
+        "target-model",
+        {"context_length": 16384},
+        api_key="test-key",
+    )
+
+    assert len(attempts) == 2
+    assert attempts[0][attempts[0].index("-c") + 1] == "16384"
+    assert attempts[1][attempts[1].index("-c") + 1] == "4096"
+    assert result["status"] == "reloaded"
+    assert result["contextLength"] == 4096
+
+    install_lines = install_env.read_text(encoding="utf-8").splitlines()
+    data_lines = data_env.read_text(encoding="utf-8").splitlines()
+    assert "CTX_SIZE=4096" in install_lines
+    assert "CTX_SIZE=16384" not in install_lines
+    assert "INSTALL_KEEP=yes" in install_lines
+    assert "CTX_SIZE=4096" in data_lines
+    assert "CTX_SIZE=16384" not in data_lines
+    assert "DATA_KEEP=yes" in data_lines
+
+    receipt = json.loads((data_dir / "model-activation-receipt.json").read_text(encoding="utf-8"))
+    assert receipt["contextLength"] == 4096
+    assert receipt["ggufFile"] == "target-model.gguf"
+

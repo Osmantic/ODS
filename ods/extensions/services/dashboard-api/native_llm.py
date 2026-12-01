@@ -436,6 +436,18 @@ def find_llama_server_binary() -> Path | None:
 
 
 _MANAGED_LLAMA_PID: Optional[int] = None
+_LAST_EFFECTIVE_LLAMA_CTX: Optional[int] = None
+
+
+def clear_last_effective_llama_context() -> None:
+    """Clear the last recorded effective llama-server context length."""
+    global _LAST_EFFECTIVE_LLAMA_CTX
+    _LAST_EFFECTIVE_LLAMA_CTX = None
+
+
+def get_last_effective_llama_context() -> Optional[int]:
+    """Return the effective context length from the last healthy llama-server launch."""
+    return _LAST_EFFECTIVE_LLAMA_CTX
 
 
 def _get_managed_llama_pid_file() -> Optional[Path]:
@@ -583,6 +595,8 @@ def restart_native_llama_server(
     timeout_seconds: float = 60.0,
 ) -> bool:
     """Terminate any existing llama-server process and launch it with the specified model."""
+    global _LAST_EFFECTIVE_LLAMA_CTX
+    _LAST_EFFECTIVE_LLAMA_CTX = None
     bin_path = find_llama_server_binary()
     if bin_path is None:
         logger.error("Cannot restart native llama-server: binary not found")
@@ -710,13 +724,15 @@ def restart_native_llama_server(
             with httpx.Client(timeout=1.0) as client:
                 res = client.get(health_url, headers=headers)
                 if res.status_code == 200:
-                    logger.info("Native llama-server successfully started and healthy with %s", target_model.name)
+                    _LAST_EFFECTIVE_LLAMA_CTX = ctx
+                    logger.info("Native llama-server successfully started and healthy with %s (ctx=%d)", target_model.name, ctx)
                     return True
         except Exception:
             pass
         time.sleep(0.5)
 
     logger.error("Timed out waiting for native llama-server to become healthy on port %d", port_num)
+    _LAST_EFFECTIVE_LLAMA_CTX = None
     return False
 
 
