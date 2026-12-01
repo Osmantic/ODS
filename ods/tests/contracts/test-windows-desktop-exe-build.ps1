@@ -204,6 +204,163 @@ try {
     Assert-True ($customStatus.envFileFound -eq $true) "ODS.exe locates .env inside custom install directory with spaces"
     Assert-True ($customStatus.dashboardApiListening -eq $false) "Port 3101 is not running, ensuring daemon does not mask custom directory resolution"
     Assert-True ($customStatus.llamaServerListening -eq $false) "Port 8085 is not running, ensuring llama service does not mask custom directory resolution"
+
+    # 8. Test compiled ODS.exe cold startup: context alignment (32768) + .llama-server.pid handoff + owned stop
+    $shellInstall = Join-Path $tmpRoot 'Shell Startup Install'
+    $shellData = Join-Path $shellInstall 'data'
+    $shellAppData = Join-Path $tmpRoot 'Shell Startup AppData'
+    $shellLlamaDir = Join-Path $shellAppData 'runtimes\llama'
+    $foreignDir = Join-Path $tmpRoot 'Foreign Llama'
+    New-Item -ItemType Directory -Path (Join-Path $shellInstall 'models') -Force | Out-Null
+    New-Item -ItemType Directory -Path $shellData -Force | Out-Null
+    New-Item -ItemType Directory -Path $shellLlamaDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $foreignDir -Force | Out-Null
+
+    Set-Content -LiteralPath (Join-Path $shellInstall 'models\test.gguf') -Value 'GGUF-STUB' -Encoding ASCII
+    $shellEnvPath = Join-Path $shellInstall '.env'
+    Set-Content -LiteralPath $shellEnvPath -Value (@(
+        'ODS_RUNTIME_PROFILE=windows-desktop'
+        "DATA_DIR=$shellData"
+        "INSTALL_DIR=$shellInstall"
+        'GGUF_FILE=test.gguf'
+        'CTX_SIZE=32768'
+        'DASHBOARD_PORT=44101'
+        'LLAMA_PORT=49085'
+    ) -join "`n") -Encoding UTF8
+
+    $cscExe = @(
+        (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
+        (Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    Assert-True ($null -ne $cscExe) "Located .NET Framework csc.exe for llama-server fixture compilation"
+
+    $fakeLlamaSrc = Join-Path $tmpRoot 'FakeLlamaServer.cs'
+    Set-Content -LiteralPath $fakeLlamaSrc -Value @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+class Program {
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int nStdHandle);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr hObject);
+    static void Main(string[] args) {
+        // Release inherited pipe handles immediately so parent CLI probes can finish without waiting
+        foreach (int h in new int[] { -10, -11, -12 }) {
+            IntPtr ptr = GetStdHandle(h);
+            if (ptr != IntPtr.Zero && ptr != new IntPtr(-1)) CloseHandle(ptr);
+        }
+        string log = Environment.GetEnvironmentVariable("ODS_FAKE_LLAMA_LOG");
+        if (!string.IsNullOrEmpty(log)) {
+            File.WriteAllText(log, string.Join(" ", args));
+        }
+        Thread.Sleep(60000);
+    }
+}
+'@ -Encoding UTF8
+
+    $ownedLlamaExe = Join-Path $shellLlamaDir 'llama-server.exe'
+    $foreignLlamaExe = Join-Path $foreignDir 'llama-server.exe'
+    & $cscExe /nologo /target:winexe /out:$ownedLlamaExe $fakeLlamaSrc | Out-Null
+    Copy-Item -LiteralPath $ownedLlamaExe -Destination $foreignLlamaExe -Force
+    Assert-True (Test-Path -LiteralPath $ownedLlamaExe -PathType Leaf) "Compiled harmless llama-server.exe fixture binary"
+
+    $argsLog = Join-Path $tmpRoot 'llama-args.txt'
+    $foreignProc = $null
+    $ownedPid = 0
+    $prevFakeLog = $env:ODS_FAKE_LLAMA_LOG
+    try {
+        # Start an unrelated foreign llama-server.exe outside ODS directories (no arg log write)
+        $env:ODS_FAKE_LLAMA_LOG = ''
+        $foreignProc = Start-Process -FilePath $foreignLlamaExe -WindowStyle Hidden -PassThru
+
+        $env:ODS_FAKE_LLAMA_LOG = $argsLog
+        $startJsonFile = Join-Path $tmpRoot 'start-services-once.json'
+        $startProc = Start-Process -FilePath $odsExe -ArgumentList @(
+            "`"--install-dir=$shellInstall`"",
+            "`"--appdata-dir=$shellAppData`"",
+            "`"--start-services-once-json=$startJsonFile`""
+        ) -PassThru -WindowStyle Hidden
+        $waitDeadline = [DateTime]::UtcNow.AddSeconds(15)
+        while (-not $startProc.HasExited -and [DateTime]::UtcNow -lt $waitDeadline) {
+            Start-Sleep -Milliseconds 100
+            $startProc.Refresh()
+        }
+        Assert-True ($startProc.HasExited -and $startProc.ExitCode -eq 0) "ODS.exe --start-services-once-json exits promptly"
+        $startRaw = (Get-Content -LiteralPath $startJsonFile -Raw -Encoding UTF8).Trim()
+        $startObj = $startRaw | ConvertFrom-Json
+        $ownedPid = [int]$startObj.llamaPid
+
+        Assert-True ($ownedPid -gt 0) "ODS.exe cold startup starts llama-server.exe and captures its PID"
+        $pidFile = Join-Path $shellData '.llama-server.pid'
+        Assert-True (Test-Path -LiteralPath $pidFile -PathType Leaf) "ODS.exe cold startup writes data\.llama-server.pid"
+        if (Test-Path -LiteralPath $pidFile -PathType Leaf) {
+            $recordedPid = (Get-Content -LiteralPath $pidFile -Raw -Encoding UTF8).Trim()
+            Assert-True ($recordedPid -eq [string]$ownedPid) "data\.llama-server.pid matches launched llama-server PID"
+        } else {
+            Assert-True $false "data\.llama-server.pid matches launched llama-server PID"
+        }
+
+        Start-Sleep -Milliseconds 350
+        Assert-True (Test-Path -LiteralPath $argsLog -PathType Leaf) "llama-server fixture recorded launch arguments"
+        if (Test-Path -LiteralPath $argsLog -PathType Leaf) {
+            $launchedArgs = (Get-Content -LiteralPath $argsLog -Raw -Encoding UTF8)
+            Assert-True ($launchedArgs -match '(?:^|\s)-c\s+32768(?:\s|$)') "ODS.exe passes configured CTX_SIZE=32768 directly (-c 32768) without silent clamp"
+        } else {
+            Assert-True $false "ODS.exe passes configured CTX_SIZE=32768 directly (-c 32768) without silent clamp"
+        }
+        $envAfterStart = Get-Content -LiteralPath $shellEnvPath -Raw -Encoding UTF8
+        Assert-True ($envAfterStart -match '(?m)^CTX_SIZE=32768\r?$') "Configured CTX_SIZE=32768 remains aligned with launched process"
+
+        # Verify backend stop_managed_native_llama_server stops shell-started PID and spares foreign listener
+        $dashApiPath = Join-Path $repoRoot 'extensions\services\dashboard-api'
+        $pythonCandidates = @(
+            (Join-Path $env:LOCALAPPDATA 'Python\bin\python.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Python\pythoncore-3.14-64\python.exe')
+        )
+        $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+        if ($pythonCmd) { $pythonCandidates += $pythonCmd.Source }
+        $resolvedDashPython = $null
+        foreach ($pyCand in ($pythonCandidates | Select-Object -Unique)) {
+            if ($pyCand -and (Test-Path -LiteralPath $pyCand -PathType Leaf)) {
+                & $pyCand -c "import yaml, httpx" 2>$null
+                if ($LASTEXITCODE -eq 0) {
+                    $resolvedDashPython = $pyCand
+                    break
+                }
+            }
+        }
+        if ($resolvedDashPython) {
+            $pyCheckScript = Join-Path $tmpRoot 'verify_shell_pid_handoff.py'
+            Set-Content -LiteralPath $pyCheckScript -Value @"
+import sys
+from pathlib import Path
+sys.path.insert(0, r'$dashApiPath')
+import config
+import native_llm
+config.INSTALL_DIR = r'$shellInstall'
+config.DATA_DIR = r'$shellData'
+native_llm._MANAGED_LLAMA_PID = None
+read_pid = native_llm._read_managed_llama_pid()
+assert read_pid == $ownedPid, f'expected $ownedPid, got {read_pid}'
+native_llm.stop_managed_native_llama_server(Path(r'$ownedLlamaExe'))
+"@ -Encoding UTF8
+            & $resolvedDashPython $pyCheckScript
+            Assert-True ($LASTEXITCODE -eq 0) "native_llm reads shell-written PID and stops owned llama-server"
+            Start-Sleep -Milliseconds 300
+            $ownedStillUp = Get-Process -Id $ownedPid -ErrorAction SilentlyContinue
+            Assert-True ($null -eq $ownedStillUp) "Shell-started llama-server PID is terminated on first model switch"
+            $foreignProc.Refresh()
+            Assert-True (-not $foreignProc.HasExited) "Unrelated foreign llama-server.exe remains running after owned switch"
+        }
+    } finally {
+        $env:ODS_FAKE_LLAMA_LOG = $prevFakeLog
+        if ($ownedPid -gt 0) {
+            Stop-Process -Id $ownedPid -Force -ErrorAction SilentlyContinue
+        }
+        if ($foreignProc -and -not $foreignProc.HasExited) {
+            Stop-Process -Id $foreignProc.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
 } finally {
     if (Test-Path -LiteralPath $testRegFull) {
         Remove-Item -LiteralPath $testRegFull -Recurse -Force -ErrorAction SilentlyContinue

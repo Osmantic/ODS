@@ -231,6 +231,37 @@ namespace OdsNativeDesktop
                     }
                     return 0;
                 }
+                else if (a == "--start-services-once-json" || a.StartsWith("--start-services-once-json=", StringComparison.OrdinalIgnoreCase))
+                {
+                    string jsonOutPath = a.StartsWith("--start-services-once-json=", StringComparison.OrdinalIgnoreCase)
+                        ? a.Substring("--start-services-once-json=".Length).Trim('"')
+                        : "";
+                    Dictionary<string, string> envOnce = ReadEnvFile(installDir, appDataDir);
+                    string dataDirOnce = envOnce.ContainsKey("DATA_DIR") && !string.IsNullOrEmpty(envOnce["DATA_DIR"])
+                        ? envOnce["DATA_DIR"]
+                        : (envOnce.ContainsKey("ODS_DATA_DIR") && !string.IsNullOrEmpty(envOnce["ODS_DATA_DIR"])
+                            ? envOnce["ODS_DATA_DIR"]
+                            : Path.Combine(installDir, "data"));
+                    string pidFileOnce = Path.Combine(dataDirOnce, ".llama-server.pid");
+                    using (DesktopShellForm form = new DesktopShellForm(installDir, appDataDir, dashboardPort, llamaPort, false))
+                    {
+                        form.EnsureNativeServicesStarted(true, false);
+                        string startJson = string.Format(
+                            "{{\"llamaPid\":{0},\"dashboardPort\":{1},\"llamaPort\":{2},\"dataDir\":\"{3}\",\"pidFile\":\"{4}\"}}",
+                            form.ManagedLlamaPid,
+                            form.DashboardPort,
+                            form.LlamaPort,
+                            EscapeJson(dataDirOnce),
+                            EscapeJson(pidFileOnce)
+                        );
+                        if (!string.IsNullOrEmpty(jsonOutPath))
+                        {
+                            File.WriteAllText(jsonOutPath, startJson, new UTF8Encoding(false));
+                        }
+                        Console.WriteLine(startJson);
+                    }
+                    return 0;
+                }
             }
 
             bool createdNew;
@@ -393,6 +424,7 @@ namespace OdsNativeDesktop
         internal int DashboardPort { get { return _dashboardPort; } }
         internal int LlamaPort { get { return _llamaPort; } }
         internal string PortalTargetUrl { get { return _portalTargetUrl; } }
+        internal int ManagedLlamaPid { get { return _managedLlamaProcess != null ? _managedLlamaProcess.Id : 0; } }
 
         public DesktopShellForm(string installDir, string appDataDir, int dashboardPort = 3101, int llamaPort = 8085, bool startBackgroundServices = true)
         {
@@ -710,14 +742,14 @@ namespace OdsNativeDesktop
             return Program.ReadEnvFile(_installDir, _appDataDir);
         }
 
-        private void EnsureNativeServicesStarted()
+        internal void EnsureNativeServicesStarted(bool startLlama = true, bool startApi = true)
         {
             Dictionary<string, string> env = ReadDotEnv();
             string llamaExe = Path.Combine(_appDataDir, @"runtimes\llama\llama-server.exe");
             int gpuPref = Program.GetUserGpuPreferenceCode(llamaExe, Application.ExecutablePath);
 
             // 1. Start llama-server.exe if present and port is not yet open
-            if (!Program.IsTcpPortOpen("127.0.0.1", _llamaPort, 200) && File.Exists(llamaExe))
+            if (startLlama && !Program.IsTcpPortOpen("127.0.0.1", _llamaPort, 200) && File.Exists(llamaExe))
             {
                 string ggufName = env.ContainsKey("GGUF_FILE") ? env["GGUF_FILE"] : "";
                 string modelPath = !string.IsNullOrEmpty(ggufName)
@@ -741,7 +773,7 @@ namespace OdsNativeDesktop
                         int parsed;
                         if (int.TryParse(env["CTX_SIZE"], out parsed) && parsed > 0)
                         {
-                            ctxSize = Math.Min(parsed, 16384);
+                            ctxSize = parsed;
                         }
                     }
                     string aliasArg = "";
@@ -760,6 +792,23 @@ namespace OdsNativeDesktop
                             CreateNoWindow = true
                         };
                         _managedLlamaProcess = Process.Start(lpsi);
+                        if (_managedLlamaProcess != null)
+                        {
+                            string pidBaseDir = env.ContainsKey("DATA_DIR") && !string.IsNullOrEmpty(env["DATA_DIR"])
+                                ? env["DATA_DIR"]
+                                : (env.ContainsKey("ODS_DATA_DIR") && !string.IsNullOrEmpty(env["ODS_DATA_DIR"])
+                                    ? env["ODS_DATA_DIR"]
+                                    : Path.Combine(_installDir, "data"));
+                            try
+                            {
+                                Directory.CreateDirectory(pidBaseDir);
+                                string pidFilePath = Path.Combine(pidBaseDir, ".llama-server.pid");
+                                File.WriteAllText(pidFilePath, _managedLlamaProcess.Id.ToString(), new UTF8Encoding(false));
+                            }
+                            catch
+                            {
+                            }
+                        }
                     }
                     catch
                     {
@@ -768,7 +817,7 @@ namespace OdsNativeDesktop
             }
 
             // 2. Start dashboard-api on 127.0.0.1:_dashboardPort if not yet open
-            if (!Program.IsTcpPortOpen("127.0.0.1", _dashboardPort, 200))
+            if (startApi && !Program.IsTcpPortOpen("127.0.0.1", _dashboardPort, 200))
             {
                 string pyExe = env.ContainsKey("ODS_PYTHON_EXE") ? env["ODS_PYTHON_EXE"] : "";
                 if (string.IsNullOrEmpty(pyExe) || !File.Exists(pyExe))
