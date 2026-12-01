@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 # ODS Windows Native Desktop -- 6-Phase Installer Engine
 # ============================================================================
 # Runs the native Windows setup flow (zero Docker, zero WSL) across 6 phases:
@@ -557,6 +557,7 @@ $dashPassword = if ($existingMap.ContainsKey('DASHBOARD_PASSWORD')) {
     ''
 }
 
+$effectiveInitialContext = 4096
 $gpuBackendVal = if ($qualification.GpuLayers -eq 0) { 'cpu' } else { [string]$gpuSelection.GpuInfo.Backend }
 $extServicesDir = if (Test-Path -LiteralPath (Join-Path $repoRoot 'extensions\services')) { Join-Path $repoRoot 'extensions\services' } else { $installDashboardApi }
 $baseEnvLines = @(
@@ -577,7 +578,7 @@ $baseEnvLines = @(
     "N_GPU_LAYERS=$($qualification.GpuLayers)"
     "LLM_MODEL=$ModelFileName"
     "GGUF_FILE=$ModelFileName"
-    "CTX_SIZE=$modelContext" 
+    "CTX_SIZE=$effectiveInitialContext"
     "ODS_PYTHON_EXE=$resolvedPythonExe"
     "ODS_DATA_DIR=$dataDir"
     "DATA_DIR=$dataDir"
@@ -624,12 +625,16 @@ if (-not $SkipServiceStart) {
 
     if (-not $llamaPortOpen -and (Test-Path -LiteralPath $llamaExePath -PathType Leaf) -and (Test-Path -LiteralPath $modelDest -PathType Leaf)) {
         $nglArg = [string]$qualification.GpuLayers
-        $llamaArgs = @('-m', "`"$modelDest`"", '--host', '127.0.0.1', '--port', "$LlamaPort", '-c', '4096', '-ngl', $nglArg)
+        $llamaArgs = @('-m', "`"$modelDest`"", '--host', '127.0.0.1', '--port', "$LlamaPort", '-c', "$effectiveInitialContext", '-ngl', $nglArg)
         if ($qualification.GpuLayers -eq 0) {
             $llamaArgs += @('--device', 'none')
         }
         try {
-            Start-Process -FilePath $llamaExePath -ArgumentList ($llamaArgs -join ' ') -WorkingDirectory $llamaDir -WindowStyle Hidden
+            $llamaProc = Start-Process -FilePath $llamaExePath -ArgumentList ($llamaArgs -join ' ') -WorkingDirectory $llamaDir -WindowStyle Hidden -PassThru
+            if ($llamaProc -and $llamaProc.PSObject.Properties['Id'] -and [int]$llamaProc.Id -gt 0) {
+                $llamaPidFile = Join-Path $dataDir '.llama-server.pid'
+                Set-Content -LiteralPath $llamaPidFile -Value ([string]$llamaProc.Id) -Encoding ASCII -NoNewline
+            }
         } catch {
             Write-Warning "Could not start llama-server.exe: $($_.Exception.Message)"
         }

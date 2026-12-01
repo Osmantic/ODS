@@ -1745,3 +1745,116 @@ def test_budget_tool_loop_compacts_huge_write_tool_calls_and_assistant_prose(tmp
     monkeypatch.setattr(native_llm, "MAX_WORKSPACE_FILE_BYTES", 64)
     with pytest.raises(ValueError, match="exceeds size limit"):
         native_llm.read_workspace_file("oversized.txt")
+
+
+def test_install_to_first_model_switch_stops_recorded_pid_and_preserves_unrelated_listener(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify first model switch reads installer-recorded DATA_DIR/.llama-server.pid, stops only the owned PID, and spares foreign listeners."""
+    install_dir = tmp_path / "ods"
+    data_dir = install_dir / "data"
+    appdata_llama = tmp_path / "appdata" / "runtimes" / "llama" / "llama-server.exe"
+    foreign_llama = tmp_path / "foreign" / "llama-server.exe"
+    data_dir.mkdir(parents=True)
+    appdata_llama.parent.mkdir(parents=True)
+    foreign_llama.parent.mkdir(parents=True)
+    appdata_llama.write_text("owned-binary", encoding="utf-8")
+    foreign_llama.write_text("foreign-binary", encoding="utf-8")
+
+    model_a = install_dir / "models" / "model-a.gguf"
+    model_b = install_dir / "models" / "model-b.gguf"
+    model_a.parent.mkdir(parents=True)
+    model_a.write_text("a", encoding="utf-8")
+    model_b.write_text("b", encoding="utf-8")
+
+    (install_dir / ".env").write_bytes(b"CTX_SIZE=4096\nGGUF_FILE=model-a.gguf\nLLAMA_PORT=48085\n")
+    # Simulate Phase 6 installer writing the initial managed PID into DATA_DIR/.llama-server.pid
+    owned_initial_pid = 42424
+    foreign_listener_pid = 99999
+    (data_dir / ".llama-server.pid").write_bytes(str(owned_initial_pid).encode("ascii"))
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(config, "WINDOWS_DESKTOP_PROFILE", True)
+    monkeypatch.setattr(config, "INSTALL_DIR", str(install_dir))
+    monkeypatch.setattr(config, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(models, "INSTALL_DIR", str(install_dir))
+    monkeypatch.setattr(models, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(models, "get_gpu_info", lambda: None)
+    monkeypatch.setattr(native_llm, "_MANAGED_LLAMA_PID", None)
+    monkeypatch.setattr(native_llm, "find_llama_server_binary", lambda: appdata_llama)
+    monkeypatch.setattr(
+        native_llm,
+        "read_windows_user_gpu_preference",
+        lambda: {"mode": "high_performance", "preferenceCode": 2, "preferDiscreteGpu": True},
+    )
+    monkeypatch.setattr(
+        models,
+        "_find_loadable_model",
+        lambda m: {"id": m, "name": "Model B", "gguf": "model-b.gguf"},
+    )
+    monkeypatch.setattr(
+        native_llm,
+        "list_local_gguf_models",
+        lambda: [{"filename": "model-b.gguf", "path": str(model_b)}],
+    )
+
+    killed_pids: list[int] = []
+    live_pids: dict[int, Path] = {
+        owned_initial_pid: appdata_llama,
+        foreign_listener_pid: foreign_llama,
+    }
+
+    def fake_subprocess_run(args: list[str], **kwargs):
+        exe = args[0].lower()
+        if exe == "tasklist.exe":
+            pid_filter = args[args.index("/FI") + 1]
+            pid = int(pid_filter.split("PID eq ")[1])
+            if pid in live_pids:
+                return MagicMock(returncode=0, stdout=f'"llama-server.exe","{pid}","Console","1","10,000 K"\n')
+            return MagicMock(returncode=0, stdout="")
+        if exe == "powershell.exe":
+            cmd_str = args[-1]
+            for pid, path in live_pids.items():
+                if f"ProcessId={pid}" in cmd_str:
+                    return MagicMock(returncode=0, stdout=f"{path}\n")
+            return MagicMock(returncode=0, stdout="")
+        if exe == "taskkill.exe":
+            pid = int(args[args.index("/PID") + 1])
+            assert pid == owned_initial_pid
+            killed_pids.append(pid)
+            live_pids.pop(pid, None)
+            return MagicMock(returncode=0)
+        raise AssertionError(f"Unexpected subprocess.run invocation: {args}")
+
+    def fake_popen(cmd: list[str], **kwargs):
+        mock_proc = MagicMock()
+        mock_proc.pid = 51515
+        mock_proc.poll.return_value = None
+        return mock_proc
+
+    class FakeHttpClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def get(self, url: str, **kwargs):
+            if url.endswith("/health"):
+                return MagicMock(status_code=200)
+            if url.endswith("/props"):
+                return MagicMock(status_code=200, json=lambda: {"default_generation_settings": {"n_ctx": 4096}})
+            return MagicMock(status_code=404)
+
+    monkeypatch.setattr("subprocess.run", fake_subprocess_run)
+    monkeypatch.setattr("subprocess.Popen", fake_popen)
+    monkeypatch.setattr("httpx.Client", FakeHttpClient)
+
+    result = models.load_model("model-b", {"context_length": 4096}, api_key="test-key")
+    assert result["status"] == "reloaded"
+    assert killed_pids == [owned_initial_pid]
+    assert foreign_listener_pid in live_pids
+    assert (data_dir / ".llama-server.pid").read_text(encoding="utf-8").strip() == "51515"

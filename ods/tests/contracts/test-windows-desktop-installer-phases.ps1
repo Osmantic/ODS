@@ -108,6 +108,56 @@ try {
     Assert-True ($report2.gpuSelection.GpuInfo.Name -eq 'Intel(R) UHD Graphics') "Power Saving override routes ODS to integrated GPU instead of discrete GPU"
     Assert-True ($report2.model.FromStamp -eq $true) "Phase 4 model verification hits fast sidecar cache on rerun"
 
+    # 4b. Verify initial startup aligns llama-server -c with .env CTX_SIZE and records .llama-server.pid
+    $global:__odsTestCapturedStarts = [System.Collections.Generic.List[object]]::new()
+    function Start-Process {
+        param(
+            [string]$FilePath,
+            [string]$ArgumentList,
+            [string]$WorkingDirectory,
+            [string]$WindowStyle,
+            [switch]$PassThru
+        )
+        $global:__odsTestCapturedStarts.Add([pscustomobject]@{
+            FilePath     = $FilePath
+            ArgumentList = $ArgumentList
+        })
+        if ($PassThru) {
+            return [pscustomobject]@{ Id = 42424 }
+        }
+    }
+    try {
+        $null = & $installerScript `
+            -InstallDir $installDir `
+            -LocalAppDataDir $appDataDir `
+            -DashboardPort 43101 `
+            -LlamaPort 48085 `
+            -MockGpus $mockGpus `
+            -MockGpuRegistry $mockGpuReg `
+            -MockUninstallRegistry $mockUninstallReg `
+            -SkipNetworkDownloads `
+            -SkipShortcuts
+        $capturedList = @($global:__odsTestCapturedStarts)
+    } finally {
+        Remove-Item -Path Function:\Start-Process -ErrorAction SilentlyContinue
+        Remove-Variable -Name __odsTestCapturedStarts -Scope Global -ErrorAction SilentlyContinue
+    }
+
+    $llamaLaunch = $capturedList | Where-Object { $_.FilePath -like '*llama-server.exe' } | Select-Object -First 1
+    Assert-True ($null -ne $llamaLaunch) "Phase 6 launches llama-server.exe when SkipServiceStart is omitted"
+    $envAfterStart = Get-Content -LiteralPath $envPath -Raw -Encoding UTF8
+    $envCtxMatch = [regex]::Match($envAfterStart, '(?m)^CTX_SIZE=(\d+)\r?$')
+    $argCtxMatch = if ($llamaLaunch) { [regex]::Match([string]$llamaLaunch.ArgumentList, '(?:^|\s)-c\s+(\d+)(?:\s|$)') } else { [System.Text.RegularExpressions.Match]::Empty }
+    Assert-True ($envCtxMatch.Success -and $argCtxMatch.Success -and $envCtxMatch.Groups[1].Value -eq $argCtxMatch.Groups[1].Value) "Initial llama-server -c startup argument matches .env CTX_SIZE"
+    $pidFile = Join-Path $installDir 'data\.llama-server.pid'
+    Assert-True (Test-Path -LiteralPath $pidFile -PathType Leaf) "Phase 6 writes managed llama PID file to data\.llama-server.pid"
+    if (Test-Path -LiteralPath $pidFile -PathType Leaf) {
+        $recordedPid = (Get-Content -LiteralPath $pidFile -Raw -Encoding ASCII).Trim()
+        Assert-True ($recordedPid -eq '42424') "Phase 6 persists exact Start-Process PID (42424) into data\.llama-server.pid"
+    } else {
+        Assert-True $false "Phase 6 persists exact Start-Process PID into data\.llama-server.pid"
+    }
+
     # 5. Test standalone uninstall-ods.ps1 entrypoint preserves data by default without -KeepData
     $uninstallerScript = Join-Path (Join-Path (Join-Path $PSScriptRoot '..') '..') 'installers\windows\uninstall-ods.ps1'
     $testModelDir = Join-Path $installDir 'models'
