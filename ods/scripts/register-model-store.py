@@ -43,7 +43,7 @@ DRIVE_REMOVABLE = 2
 
 def windows_drive_type(directory: Path) -> int | None:
     """Return GetDriveTypeW for the directory's drive root, or None off Windows."""
-    if os.name != 'nt':
+    if sys.platform != 'win32':
         return None
     import ctypes
     return int(ctypes.windll.kernel32.GetDriveTypeW(directory.anchor))

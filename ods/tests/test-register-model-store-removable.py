@@ -45,5 +45,5 @@ def test_other_drive_types_still_register(layout, monkeypatch, drive_type):
 
 
 def test_drive_type_is_none_off_windows(monkeypatch, tmp_path):
-    monkeypatch.setattr(module.os, 'name', 'posix')
+    monkeypatch.setattr(module.sys, 'platform', 'linux')
     assert module.windows_drive_type(tmp_path) is None
