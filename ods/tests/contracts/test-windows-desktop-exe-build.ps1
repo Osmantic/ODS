@@ -313,17 +313,29 @@ class Program {
 
         # Verify backend stop_managed_native_llama_server stops shell-started PID and spares foreign listener
         $dashApiPath = Join-Path $repoRoot 'extensions\services\dashboard-api'
-        $pythonCandidates = @(
-            (Join-Path $env:LOCALAPPDATA 'Python\bin\python.exe'),
-            (Join-Path $env:LOCALAPPDATA 'Python\pythoncore-3.14-64\python.exe')
-        )
-        $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
-        if ($pythonCmd) { $pythonCandidates += $pythonCmd.Source }
+        $explicitPython = [Environment]::GetEnvironmentVariable('ODS_DASHBOARD_API_PYTHON')
+        if (-not [string]::IsNullOrWhiteSpace($explicitPython)) {
+            $pythonCandidates = @($explicitPython.Trim())
+        } else {
+            $pythonCandidates = @(
+                (Join-Path $env:LOCALAPPDATA 'Python\bin\python.exe'),
+                (Join-Path $env:LOCALAPPDATA 'Python\pythoncore-3.14-64\python.exe')
+            )
+            $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+            if ($pythonCmd) { $pythonCandidates += $pythonCmd.Source }
+        }
         $resolvedDashPython = $null
         foreach ($pyCand in ($pythonCandidates | Select-Object -Unique)) {
             if ($pyCand -and (Test-Path -LiteralPath $pyCand -PathType Leaf)) {
-                & $pyCand -c "import yaml, httpx" 2>$null
-                if ($LASTEXITCODE -eq 0) {
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    & $pyCand -c "import sys; sys.path.insert(0, sys.argv[1]); import config, native_llm" $dashApiPath 2>$null | Out-Null
+                    $probeExit = $LASTEXITCODE
+                } finally {
+                    $ErrorActionPreference = $prevEap
+                }
+                if ($probeExit -eq 0) {
                     $resolvedDashPython = $pyCand
                     break
                 }
@@ -344,13 +356,29 @@ read_pid = native_llm._read_managed_llama_pid()
 assert read_pid == $ownedPid, f'expected $ownedPid, got {read_pid}'
 native_llm.stop_managed_native_llama_server(Path(r'$ownedLlamaExe'))
 "@ -Encoding UTF8
-            & $resolvedDashPython $pyCheckScript
-            Assert-True ($LASTEXITCODE -eq 0) "native_llm reads shell-written PID and stops owned llama-server"
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                & $resolvedDashPython $pyCheckScript
+                $pyCheckExit = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            Assert-True ($pyCheckExit -eq 0) "native_llm reads shell-written PID and stops owned llama-server"
             Start-Sleep -Milliseconds 300
             $ownedStillUp = Get-Process -Id $ownedPid -ErrorAction SilentlyContinue
             Assert-True ($null -eq $ownedStillUp) "Shell-started llama-server PID is terminated on first model switch"
             $foreignProc.Refresh()
             Assert-True (-not $foreignProc.HasExited) "Unrelated foreign llama-server.exe remains running after owned switch"
+        } else {
+            if (-not [string]::IsNullOrWhiteSpace($explicitPython)) {
+                Write-Host "  [ERROR] Configured ODS_DASHBOARD_API_PYTHON ('$($explicitPython.Trim())') is missing or cannot import dashboard-api config/native_llm." -ForegroundColor Red
+            } else {
+                Write-Host "  [ERROR] No Python interpreter capable of importing dashboard-api config and native_llm was found (set ODS_DASHBOARD_API_PYTHON or install dashboard-api dependencies)." -ForegroundColor Red
+            }
+            Assert-True $false "native_llm reads shell-written PID and stops owned llama-server"
+            Assert-True $false "Shell-started llama-server PID is terminated on first model switch"
+            Assert-True $false "Unrelated foreign llama-server.exe remains running after owned switch"
         }
     } finally {
         $env:ODS_FAKE_LLAMA_LOG = $prevFakeLog
@@ -372,3 +400,4 @@ native_llm.stop_managed_native_llama_server(Path(r'$ownedLlamaExe'))
 
 Write-Host "`n=== Summary: $passed passed, $failed failed ===" -ForegroundColor Cyan
 if ($failed -gt 0) { exit 1 }
+exit 0

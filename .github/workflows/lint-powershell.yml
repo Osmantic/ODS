@@ -271,6 +271,27 @@ jobs:
         shell: powershell
         run: ./tests/contracts/test-windows-desktop-installer-phases.ps1
 
+      - name: Setup Python for Windows Desktop Exe Build Contracts
+        if: runner.os == 'Windows'
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: "3.11"
+
+      - name: Provision dashboard-api Python environment for Windows Desktop Exe Build Contracts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venvDir = Join-Path $env:RUNNER_TEMP 'ods-dashboard-api-venv'
+          python -m venv $venvDir
+          if ($LASTEXITCODE -ne 0) { throw "Failed to create dashboard-api test venv at $venvDir" }
+          $venvPython = Join-Path $venvDir 'Scripts\python.exe'
+          & $venvPython -m pip install --require-hashes -r extensions/services/dashboard-api/requirements.lock
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install hash-locked dashboard-api dependencies into $venvDir" }
+          & $venvPython -c "import sys; sys.path.insert(0, r'extensions/services/dashboard-api'); import config, native_llm"
+          if ($LASTEXITCODE -ne 0) { throw "Provisioned Python failed to import dashboard-api config and native_llm" }
+          "ODS_DASHBOARD_API_PYTHON=$venvPython" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Windows Desktop Exe Build Contracts (PowerShell 7)
         if: runner.os == 'Windows'
         shell: pwsh
