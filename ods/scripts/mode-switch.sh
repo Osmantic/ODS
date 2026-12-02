@@ -86,6 +86,10 @@ switch_mode() {
         error "ODS runs this model on the vLLM engine, which works only in local mode. Nothing was changed. To use $mode mode, run the ODS installer again without the vLLM engine. Need help? Ask on the ODS Discord: https://discord.gg/4ntNp9MAwC"
     fi
 
+    # Re-render the LiteLLM switchboard first; on failure nothing is changed.
+    . "$SCRIPT_DIR/lib/litellm-switchboard-refresh.sh"
+    ods_refresh_litellm_switchboard "$SCRIPT_DIR" "$ENV_FILE" "$mode"         || error "Could not update the LiteLLM model map for $mode mode. Nothing was changed."
+
     # Update .env
     env_set "ODS_MODE" "$mode"
 

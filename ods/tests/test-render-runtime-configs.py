@@ -985,6 +985,70 @@ def test_hybrid_switchboard_keeps_local_to_cloud_fallback() -> None:
     assert _switchboard_fallbacks(file_by_surface(local, "litellm-switchboard")["content"]) == {}
 
 
+def _refresh_switchboard(root: Path, mode: str) -> subprocess.CompletedProcess:
+    """Run lib/litellm-switchboard-refresh.sh as ods mode / mode-switch.sh do."""
+    helper = ROOT / "lib" / "litellm-switchboard-refresh.sh"
+    script = 'set -euo pipefail; . "$1"; ods_refresh_litellm_switchboard "$2" "$2/.env" "$3"'
+    return subprocess.run(
+        ["bash", "-c", script, "refresh", str(helper), str(root), mode],
+        capture_output=True, text=True,
+    )
+
+
+def _switchboard_install(tmp: str) -> Path:
+    root = Path(tmp)
+    (root / "scripts").mkdir()
+    (root / "scripts" / SCRIPT.name).write_bytes(SCRIPT.read_bytes())
+    (root / ".env").write_text("ODS_MODEL_SWITCHBOARD=enabled\n", encoding="utf-8")
+    return root
+
+
+def test_mode_switch_refreshes_switchboard_fallback_both_ways() -> None:
+    aliases = {"ods/current", "local", "default"}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _switchboard_install(tmp)
+        target = root / "config" / "litellm" / "switchboard.yaml"
+        for mode, expected in (("local", {}), ("hybrid", {a: ["cloud"] for a in aliases}), ("local", {})):
+            result = _refresh_switchboard(root, mode)
+            assert result.returncode == 0, (mode, result.stderr)
+            content = target.read_text(encoding="utf-8")
+            assert _switchboard_fallbacks(content) == expected, (mode, content)
+            assert ("model_name: cloud" in content) == (mode == "hybrid"), (mode, content)
+
+
+def test_mode_switch_refresh_skips_cloud_and_non_enabled_switchboards() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _switchboard_install(tmp)
+        target = root / "config" / "litellm" / "switchboard.yaml"
+        assert _refresh_switchboard(root, "cloud").returncode == 0
+        assert not target.exists()
+        (root / ".env").write_text("ODS_MODEL_SWITCHBOARD=observe\n", encoding="utf-8")
+        assert _refresh_switchboard(root, "hybrid").returncode == 0
+        assert not target.exists()
+
+
+def test_mode_switch_refresh_fails_closed_without_renderer() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _switchboard_install(tmp)
+        assert _refresh_switchboard(root, "hybrid").returncode == 0
+        before = (root / "config" / "litellm" / "switchboard.yaml").read_bytes()
+        (root / "scripts" / SCRIPT.name).unlink()
+        result = _refresh_switchboard(root, "local")
+        assert result.returncode != 0
+        assert "Cannot refresh the LiteLLM switchboard" in result.stderr
+        assert (root / "config" / "litellm" / "switchboard.yaml").read_bytes() == before
+
+
+def test_mode_commands_refresh_switchboard_before_recording_mode() -> None:
+    # Both mode entry points must refresh before ODS_MODE changes, so a failed
+    # render leaves the previous mode and its switchboard consistent.
+    for path, setter in ((ROOT / "ods-cli", '_env_set "ODS_MODE" "$mode"'),
+                         (ROOT / "scripts" / "mode-switch.sh", 'env_set "ODS_MODE" "$mode"')):
+        text = path.read_text(encoding="utf-8")
+        refresh = text.index("ods_refresh_litellm_switchboard ")
+        assert refresh < text.index(setter), path
+
+
 def main() -> int:
     tests = [
         test_external_model_uses_authenticated_gateway_without_vendor_impersonation,
@@ -1028,6 +1092,10 @@ def main() -> int:
         test_validation_rejects_negative_context_or_invalid_port,
         test_validation_rejects_control_characters_in_model_and_key,
         test_hybrid_switchboard_keeps_local_to_cloud_fallback,
+        test_mode_switch_refreshes_switchboard_fallback_both_ways,
+        test_mode_switch_refresh_skips_cloud_and_non_enabled_switchboards,
+        test_mode_switch_refresh_fails_closed_without_renderer,
+        test_mode_commands_refresh_switchboard_before_recording_mode,
     ]
     for test in tests:
         test()
