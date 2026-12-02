@@ -1514,3 +1514,170 @@ async def test_pixel_preview_identity_prevents_project_and_equal_size_revision_c
         [{"path": "project-a/index.html"}, {"path": "project-a/app.js"}], listener_port=3101
     )
     assert no_meta_a["siteId"] == a_rev2_preview["siteId"]
+
+
+@pytest.mark.asyncio
+async def test_stream_native_chat_completion_bounds_large_tool_read_in_loop(tmp_path, monkeypatch):
+    """Ensure tool-loop iterations bound huge read results and recalculate max_tokens with intact call IDs."""
+    from context_budget import estimate_message_tokens, estimate_text_tokens
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True)
+    monkeypatch.setenv("ODS_WORKSPACE_DIR", str(workspace))
+
+    large_content = ("const line = '0123456789abcdef';\n" * 2693) + ("x" * 20)
+    assert len(large_content.encode("utf-8")) == 88889
+    native_llm.write_workspace_file("app.js", large_content)
+
+    recorded_bodies: list[dict] = []
+
+    class FakeStreamResponse:
+        def __init__(self, lines: list[str]):
+            self.status_code = 200
+            self._lines = lines
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+        async def aiter_lines(self):
+            for line in self._lines:
+                yield line
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+        def stream(self, method, url, **kwargs):
+            body = kwargs["json"]
+            recorded_bodies.append(json.loads(json.dumps(body)))
+            if len(recorded_bodies) == 1:
+                lines = [
+                    'data: {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_large_read_1", "type": "function", "function": {"name": "read", "arguments": "{\\"path\\": \\"app.js\\"}"}}]}, "finish_reason": null}]}',
+                    'data: {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}',
+                    "data: [DONE]",
+                ]
+            else:
+                lines = [
+                    'data: {"choices": [{"delta": {"content": "Summary of app.js complete."}, "finish_reason": null}]}',
+                    'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}',
+                    "data: [DONE]",
+                ]
+            return FakeStreamResponse(lines)
+
+    with patch("native_llm.httpx.AsyncClient", FakeAsyncClient):
+        chunks = []
+        async for chunk in native_llm.stream_native_chat_completion(
+            [{"role": "user", "content": "Inspect app.js"}],
+            context_window=4096,
+        ):
+            chunks.append(chunk)
+
+    assert len(recorded_bodies) == 2
+    req2 = recorded_bodies[1]
+    msgs2 = req2["messages"]
+
+    assistant_tc = [m for m in msgs2 if m.get("role") == "assistant" and m.get("tool_calls")]
+    tool_msgs = [m for m in msgs2 if m.get("role") == "tool"]
+    assert len(assistant_tc) == 1
+    assert len(tool_msgs) == 1
+    assert assistant_tc[0]["tool_calls"][0]["id"] == "call_large_read_1"
+    assert tool_msgs[0]["tool_call_id"] == "call_large_read_1"
+    assert tool_msgs[0]["name"] == "read"
+
+    tool_payload = json.loads(tool_msgs[0]["content"])
+    assert tool_payload["status"] == "success"
+    assert tool_payload["truncated"] is True
+    assert tool_payload["originalSizeBytes"] == 88889
+    assert len(tool_msgs[0]["content"].encode("utf-8")) < 12000
+
+    tools_overhead = estimate_text_tokens(
+        json.dumps(native_llm.WORKSPACE_TOOLS, separators=(",", ":"), ensure_ascii=False)
+    )
+    prompt_tokens = sum(estimate_message_tokens(m) for m in msgs2)
+    assert req2["max_tokens"] >= 256
+    assert prompt_tokens + tools_overhead + req2["max_tokens"] <= 4096
+
+
+def test_budget_tool_loop_messages_preserves_pairs_and_recalculates_allowance():
+    """Verify budget_tool_loop_messages drops whole atomic pairs, shares budget, and recalculates max_tokens."""
+    from context_budget import budget_tool_loop_messages, estimate_message_tokens
+
+    msgs = [
+        {"role": "system", "content": "System prompt"},
+        {"role": "user", "content": "Old question " + ("alpha " * 180)},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call_old", "type": "function", "function": {"name": "read", "arguments": '{"path":"old.txt"}'}}],
+        },
+        {"role": "tool", "tool_call_id": "call_old", "name": "read", "content": json.dumps({"status": "success", "content": "old " * 400})},
+        {"role": "user", "content": "Inspect both big.js and small.txt"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "call_big", "type": "function", "function": {"name": "read", "arguments": '{"path":"big.js"}'}},
+                {"id": "call_small", "type": "function", "function": {"name": "read", "arguments": '{"path":"small.txt"}'}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_big", "name": "read", "content": json.dumps({"status": "success", "path": "big.js", "content": "B" * 20000, "sizeBytes": 20000})},
+        {"role": "tool", "tool_call_id": "call_small", "name": "read", "content": json.dumps({"status": "success", "path": "small.txt", "content": "ok", "sizeBytes": 2})},
+    ]
+
+    bounded, prompt_tokens, max_out = budget_tool_loop_messages(
+        msgs,
+        context_window=4096,
+        requested_max_tokens=2048,
+        tools_overhead_tokens=450,
+    )
+
+    assert prompt_tokens == sum(estimate_message_tokens(m) for m in bounded)
+    assert prompt_tokens + 450 + max_out <= 4096
+    assert max_out >= 256
+
+    # Every remaining tool message must have its matching assistant tool_call in bounded
+    declared_ids = {
+        tc["id"]
+        for m in bounded
+        if m.get("role") == "assistant"
+        for tc in (m.get("tool_calls") or [])
+    }
+    tool_ids = [m["tool_call_id"] for m in bounded if m.get("role") == "tool"]
+    assert set(tool_ids).issubset(declared_ids)
+    assert {"call_big", "call_small"}.issubset(set(tool_ids))
+
+    # Small sibling tool result stays intact while big.js is cleanly truncated
+    small_payload = json.loads(next(m["content"] for m in bounded if m.get("tool_call_id") == "call_small"))
+    big_payload = json.loads(next(m["content"] for m in bounded if m.get("tool_call_id") == "call_big"))
+    assert small_payload["content"] == "ok"
+    assert big_payload["truncated"] is True
+
+    # Tight non-tool prompt triggers dynamic max_tokens reduction
+    tight_msgs = [
+        {"role": "system", "content": "System"},
+        {"role": "user", "content": "word " * 1400},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call_t", "type": "function", "function": {"name": "read", "arguments": '{"path":"t.txt"}'}}],
+        },
+        {"role": "tool", "tool_call_id": "call_t", "name": "read", "content": json.dumps({"status": "success", "content": "T" * 12000, "sizeBytes": 12000})},
+    ]
+    tight_bounded, tight_prompt_tokens, tight_max_out = budget_tool_loop_messages(
+        tight_msgs,
+        context_window=4096,
+        requested_max_tokens=2048,
+        tools_overhead_tokens=450,
+    )
+    assert tight_prompt_tokens + 450 + tight_max_out <= 4096
+    assert 256 <= tight_max_out < 2048
+    assert any(m.get("tool_call_id") == "call_t" for m in tight_bounded)

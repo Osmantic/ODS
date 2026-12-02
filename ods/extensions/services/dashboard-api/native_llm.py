@@ -28,6 +28,8 @@ import config
 from context_budget import (
     BudgetedContext,
     DEFAULT_CONTEXT_WINDOW,
+    budget_tool_loop_messages,
+    estimate_text_tokens,
     plan_context_budget,
 )
 from gpu import get_gpu_info, read_windows_user_gpu_preference
@@ -1649,15 +1651,24 @@ async def stream_native_chat_completion(
 
     timeout = httpx.Timeout(connect=3.0, read=300.0, write=15.0, pool=5.0)
     max_iterations = 8
+    tools_overhead_tokens = estimate_text_tokens(
+        json.dumps(WORKSPACE_TOOLS, separators=(",", ":"), ensure_ascii=False)
+    )
 
     async with httpx.AsyncClient(timeout=timeout) as client:
         for iteration in range(max_iterations):
+            current_loop_messages, _, iter_max_tokens = budget_tool_loop_messages(
+                current_loop_messages,
+                context_window=effective_window,
+                requested_max_tokens=max_tokens or budget.max_completion_tokens,
+                tools_overhead_tokens=tools_overhead_tokens,
+            )
             request_body: dict[str, Any] = {
                 "messages": current_loop_messages,
                 "stream": True,
                 "cache_prompt": True,
                 "temperature": temperature,
-                "max_tokens": max_tokens or budget.max_completion_tokens,
+                "max_tokens": iter_max_tokens,
                 "chat_template_kwargs": {"enable_thinking": False},
                 "tools": WORKSPACE_TOOLS,
                 "tool_choice": "auto",
