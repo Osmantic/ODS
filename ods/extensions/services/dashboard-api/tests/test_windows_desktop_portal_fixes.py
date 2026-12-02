@@ -1681,3 +1681,66 @@ def test_budget_tool_loop_messages_preserves_pairs_and_recalculates_allowance():
     assert tight_prompt_tokens + 450 + tight_max_out <= 4096
     assert 256 <= tight_max_out < 2048
     assert any(m.get("tool_call_id") == "call_t" for m in tight_bounded)
+
+
+def test_budget_tool_loop_compacts_huge_write_tool_calls_and_assistant_prose(tmp_path, monkeypatch):
+    """Verify oversized assistant write arguments/prose are compacted within budget and read_workspace_file rejects huge files."""
+    from context_budget import budget_tool_loop_messages, estimate_message_tokens
+
+    # 1. Huge 20KB write tool_call arguments on 4096 window must compact arguments while preserving call ID and path
+    huge_write_args = json.dumps({"path": "index.html", "content": "<div>" + ("X" * 20000) + "</div>"})
+    write_msgs = [
+        {"role": "system", "content": "System prompt"},
+        {"role": "user", "content": "Build dashboard"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call_write_big", "type": "function", "function": {"name": "write", "arguments": huge_write_args}}],
+        },
+        {"role": "tool", "tool_call_id": "call_write_big", "name": "write", "content": '{"status":"success","path":"index.html","sizeBytes":20011}'},
+    ]
+    bounded_w, pt_w, mt_w = budget_tool_loop_messages(
+        write_msgs,
+        context_window=4096,
+        requested_max_tokens=2048,
+        tools_overhead_tokens=469,
+    )
+    assert pt_w == sum(estimate_message_tokens(m) for m in bounded_w)
+    assert pt_w + 469 + mt_w <= 4096
+    assert mt_w >= 256
+    asst_w = next(m for m in bounded_w if m.get("role") == "assistant" and m.get("tool_calls"))
+    assert asst_w["tool_calls"][0]["id"] == "call_write_big"
+    compacted_args = json.loads(asst_w["tool_calls"][0]["function"]["arguments"])
+    assert compacted_args["path"] == "index.html"
+    assert compacted_args["truncated"] is True
+
+    # 2. Huge 15KB assistant prose alongside tool_calls must compact without blowing 4096 budget
+    prose_msgs = [
+        {"role": "system", "content": "System prompt"},
+        {"role": "user", "content": "Explain then read"},
+        {
+            "role": "assistant",
+            "content": "P" * 15000,
+            "tool_calls": [{"id": "call_p", "type": "function", "function": {"name": "read", "arguments": '{"path":"a.js"}'}}],
+        },
+        {"role": "tool", "tool_call_id": "call_p", "name": "read", "content": '{"status":"success","content":"ok","sizeBytes":2}'},
+    ]
+    bounded_p, pt_p, mt_p = budget_tool_loop_messages(
+        prose_msgs,
+        context_window=4096,
+        requested_max_tokens=2048,
+        tools_overhead_tokens=469,
+    )
+    assert pt_p == sum(estimate_message_tokens(m) for m in bounded_p)
+    assert pt_p + 469 + mt_p <= 4096
+    assert mt_p >= 256
+    assert any(m.get("tool_call_id") == "call_p" for m in bounded_p)
+
+    # 3. read_workspace_file refuses files above MAX_WORKSPACE_FILE_BYTES
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    monkeypatch.setenv("ODS_WORKSPACE_DIR", str(ws))
+    (ws / "oversized.txt").write_bytes(b"A" * 128)
+    monkeypatch.setattr(native_llm, "MAX_WORKSPACE_FILE_BYTES", 64)
+    with pytest.raises(ValueError, match="exceeds size limit"):
+        native_llm.read_workspace_file("oversized.txt")

@@ -929,11 +929,15 @@ def read_workspace_file(relative_path: str) -> dict[str, Any]:
     if not target.is_file():
         raise FileNotFoundError(f"File not found in workspace: {cleaned}")
 
+    file_size = target.stat().st_size
+    if file_size > MAX_WORKSPACE_FILE_BYTES:
+        raise ValueError(f"Workspace file {cleaned!r} exceeds size limit")
+
     content = target.read_text(encoding="utf-8", errors="replace")
     return {
         "path": cleaned,
         "content": content,
-        "sizeBytes": target.stat().st_size,
+        "sizeBytes": file_size,
     }
 
 

@@ -293,6 +293,88 @@ def _truncate_tool_message_to_budget(message: dict[str, Any], max_tokens: int) -
     return {**message, "content": _truncate_text_to_token_budget(content, content_token_budget)}
 
 
+def _compact_assistant_tool_call_message(message: dict[str, Any], max_tokens: int) -> dict[str, Any]:
+    """Compact oversized assistant prose or tool_call payloads while preserving call structure and IDs."""
+    if estimate_message_tokens(message) <= max_tokens:
+        return dict(message)
+
+    out = dict(message)
+    tool_calls = out.get("tool_calls")
+    content = out.get("content", "")
+
+    if isinstance(tool_calls, list) and tool_calls:
+        # Leave modest space for prose only if budget allows; tool_calls structure takes priority
+        prose_reserve = 32 if (isinstance(content, str) and content and max_tokens > 160) else 0
+        tc_budget = max(48, max_tokens - MESSAGE_FRAMING_TOKENS - prose_reserve)
+        per_tc_budget = max(32, tc_budget // len(tool_calls))
+
+        compacted_calls: list[dict[str, Any]] = []
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                continue
+            tc_copy = dict(tc)
+            fn = tc_copy.get("function")
+            if isinstance(fn, dict):
+                fn_copy = dict(fn)
+                raw_args = fn_copy.get("arguments")
+                if isinstance(raw_args, str) and estimate_text_tokens(raw_args) > max(24, per_tc_budget - 16):
+                    try:
+                        parsed_args = json.loads(raw_args)
+                    except Exception:
+                        parsed_args = None
+                    if isinstance(parsed_args, dict):
+                        args_copy = dict(parsed_args)
+                        large_keys = [
+                            k for k in ("content", "newText", "oldText")
+                            if isinstance(args_copy.get(k), str) and args_copy[k]
+                        ]
+                        if large_keys:
+                            orig_texts = {k: str(args_copy[k]) for k in large_keys}
+                            total_orig_bytes = sum(len(t.encode("utf-8", errors="replace")) for t in orig_texts.values())
+                            args_copy["truncated"] = True
+                            args_copy["originalSizeBytes"] = total_orig_bytes
+                            for k in large_keys:
+                                args_copy[k] = ""
+                            shell_tokens = estimate_text_tokens(json.dumps(args_copy, ensure_ascii=False))
+                            inner_budget = max(16, per_tc_budget - shell_tokens - 24)
+                            serialized_args = json.dumps(args_copy, ensure_ascii=False)
+                            for _ in range(8):
+                                share = max(8, inner_budget // len(large_keys))
+                                for k in large_keys:
+                                    args_copy[k] = _truncate_text_to_token_budget(orig_texts[k], share)
+                                serialized_args = json.dumps(args_copy, ensure_ascii=False)
+                                if estimate_text_tokens(serialized_args) <= max(24, per_tc_budget - 16) or inner_budget <= 16:
+                                    break
+                                inner_budget = max(16, int(inner_budget * 0.7))
+                            if estimate_text_tokens(serialized_args) > max(24, per_tc_budget - 16):
+                                for k in large_keys:
+                                    args_copy[k] = ""
+                                serialized_args = json.dumps(args_copy, ensure_ascii=False)
+                            fn_copy["arguments"] = serialized_args
+                        else:
+                            fn_copy["arguments"] = _truncate_text_to_token_budget(raw_args, max(24, per_tc_budget - 16))
+                    else:
+                        fn_copy["arguments"] = _truncate_text_to_token_budget(raw_args, max(24, per_tc_budget - 16))
+                tc_copy["function"] = fn_copy
+            compacted_calls.append(tc_copy)
+        out["tool_calls"] = compacted_calls
+
+    if estimate_message_tokens(out) > max_tokens and isinstance(out.get("content"), str):
+        tc_tokens = 0
+        if isinstance(out.get("tool_calls"), list) and out["tool_calls"]:
+            tc_tokens = estimate_text_tokens(
+                json.dumps(out["tool_calls"], separators=(",", ":"), ensure_ascii=False)
+            )
+        rem_prose_tokens = max(0, max_tokens - MESSAGE_FRAMING_TOKENS - tc_tokens - 2)
+        out["content"] = (
+            _truncate_text_to_token_budget(str(out["content"]), rem_prose_tokens)
+            if rem_prose_tokens >= 20
+            else ""
+        )
+
+    return out if estimate_message_tokens(out) <= max_tokens else _truncate_message_to_budget(out, max_tokens)
+
+
 def _group_atomic_units(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     """Group messages into atomic units so assistant tool_calls and matching tool results stay together."""
     units: list[list[dict[str, Any]]] = []
@@ -397,11 +479,43 @@ def budget_tool_loop_messages(
     while flat_body and flat_body[0].get("role") == "tool":
         flat_body.pop(0)
 
+    tool_indices = [i for i, m in enumerate(flat_body) if m.get("role") == "tool"]
     body_non_tool_tokens = sum(
         estimate_message_tokens(m) for m in flat_body if m.get("role") != "tool"
     )
-    tool_indices = [i for i, m in enumerate(flat_body) if m.get("role") == "tool"]
 
+    # Compact oversized assistant messages (e.g., huge write tool_calls args or long prose) before allocating tool results
+    non_tool_ceiling = max(128, strict_prompt_budget - (len(tool_indices) * 192))
+    if system_tokens + body_non_tool_tokens > min(preferred_prompt_budget, non_tool_ceiling):
+        assistant_indices = [i for i, m in enumerate(flat_body) if m.get("role") == "assistant"]
+        if assistant_indices:
+            other_non_tool = sum(
+                estimate_message_tokens(m)
+                for m in flat_body
+                if m.get("role") not in ("tool", "assistant")
+            )
+            assistant_budget_total = max(
+                len(assistant_indices) * 64,
+                min(preferred_prompt_budget, non_tool_ceiling) - system_tokens - other_non_tool,
+            )
+            asst_costs = sorted((estimate_message_tokens(flat_body[i]), i) for i in assistant_indices)
+            rem_asst_budget = assistant_budget_total
+            rem_asst_count = len(asst_costs)
+            for cost, a_idx in asst_costs:
+                fair = max(64, rem_asst_budget // max(1, rem_asst_count))
+                take = min(cost, fair)
+                if cost > take:
+                    if isinstance(flat_body[a_idx].get("tool_calls"), list) and flat_body[a_idx]["tool_calls"]:
+                        flat_body[a_idx] = _compact_assistant_tool_call_message(flat_body[a_idx], take)
+                    else:
+                        flat_body[a_idx] = _truncate_message_to_budget(flat_body[a_idx], take)
+                    take = estimate_message_tokens(flat_body[a_idx])
+                rem_asst_budget = max(0, rem_asst_budget - take)
+                rem_asst_count -= 1
+
+    body_non_tool_tokens = sum(
+        estimate_message_tokens(m) for m in flat_body if m.get("role") != "tool"
+    )
     target_prompt_budget = preferred_prompt_budget
     if system_tokens + body_non_tool_tokens + (len(tool_indices) * 48) > preferred_prompt_budget:
         target_prompt_budget = strict_prompt_budget
@@ -422,17 +536,22 @@ def budget_tool_loop_messages(
             if estimate_message_tokens(flat_body[msg_idx]) > msg_budget:
                 flat_body[msg_idx] = _truncate_tool_message_to_budget(flat_body[msg_idx], msg_budget)
 
-    # If non-tool messages still push prompt over strict_prompt_budget, truncate non-system user message(s)
+    # If non-tool messages still push prompt over strict_prompt_budget, truncate user / plain assistant messages
     prompt_tokens = system_tokens + sum(estimate_message_tokens(m) for m in flat_body)
     if prompt_tokens > strict_prompt_budget and flat_body:
-        for i in range(len(flat_body)):
-            if prompt_tokens <= strict_prompt_budget:
-                break
-            if flat_body[i].get("role") == "user":
+        for role_target in ("assistant", "user"):
+            for i in range(len(flat_body)):
+                if prompt_tokens <= strict_prompt_budget:
+                    break
+                if flat_body[i].get("role") != role_target:
+                    continue
                 msg_cost = estimate_message_tokens(flat_body[i])
                 excess = prompt_tokens - strict_prompt_budget
-                new_budget = max(32, msg_cost - excess)
-                flat_body[i] = _truncate_message_to_budget(flat_body[i], new_budget)
+                new_budget = max(48, msg_cost - excess)
+                if role_target == "assistant" and isinstance(flat_body[i].get("tool_calls"), list) and flat_body[i]["tool_calls"]:
+                    flat_body[i] = _compact_assistant_tool_call_message(flat_body[i], new_budget)
+                else:
+                    flat_body[i] = _truncate_message_to_budget(flat_body[i], new_budget)
                 prompt_tokens = system_tokens + sum(estimate_message_tokens(m) for m in flat_body)
 
     final_messages = leading_system + flat_body
