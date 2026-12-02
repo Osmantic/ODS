@@ -1116,7 +1116,7 @@ def create_workspace_preview_record(
             "\x00" in rel_dir
             or "\\" in rel_dir
             or ":" in rel_dir
-            or any(seg in ("", ".", "..", ".ods_snapshots") for seg in segments)
+            or any(seg in ("", ".", "..", ".ods_snapshots") or seg.startswith(".") for seg in segments)
         ):
             raise ValueError(f"Unsafe workspace project directory: {rel_dir!r}")
         proj_dir = (workspace_root / rel_dir).resolve()
@@ -1131,7 +1131,7 @@ def create_workspace_preview_record(
     total_bytes = 0
 
     for item in delivered_files:
-        full_path = str(item.get("path") or "").replace("\\", "/").strip()
+        full_path = str(item.get("path") or "").replace("\\", "/").strip().lstrip("/")
         if not full_path:
             continue
         # Make path relative to project folder if project is not "workspace"
@@ -1144,7 +1144,15 @@ def create_workspace_preview_record(
             continue
         seen_manifest_paths.add(m_path)
         size = int(item.get("sizeBytes") or 0)
-        sha = str(item.get("sha256") or "")
+        sha = str(item.get("sha256") or "").strip().lower()
+        if (not sha or size <= 0) and m_path:
+            candidate_file = (proj_dir / m_path).resolve()
+            if candidate_file.is_relative_to(proj_dir) and candidate_file.is_file():
+                raw_file_bytes = candidate_file.read_bytes()
+                if not sha:
+                    sha = hashlib.sha256(raw_file_bytes).hexdigest()
+                if size <= 0:
+                    size = len(raw_file_bytes)
         manifest_files.append({"path": m_path, "bytes": size, "sha256": sha})
         total_bytes += size
 
@@ -1191,10 +1199,22 @@ def create_workspace_preview_record(
         total_bytes += index_size
 
     entry = next(f for f in manifest_files if f["path"] == "index.html")
-    entry_sha256 = entry["sha256"]
+    entry_sha256 = str(entry["sha256"] or "").lower()
     files_count = len(manifest_files)
+    canonical_identity = {
+        "project": rel_dir.replace("\\", "/").strip("/"),
+        "entrySha256": entry_sha256,
+        "files": sorted(
+            [
+                str(f["path"]).replace("\\", "/").lstrip("/"),
+                str(f["sha256"] or "").lower(),
+                int(f["bytes"]),
+            ]
+            for f in manifest_files
+        ),
+    }
     overall_sha256 = hashlib.sha256(
-        f"{entry_sha256}:{total_bytes}:{files_count}".encode("utf-8")
+        json.dumps(canonical_identity, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     ).hexdigest()
     site_id = f"site-{overall_sha256[:24]}"
     url = f"http://{site_id}.localhost:{listener_port}/{site_id}/"

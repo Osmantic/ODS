@@ -1439,3 +1439,78 @@ def test_native_downloader_rejects_traversal_and_unsafe_urls(tmp_path, monkeypat
 
     with pytest.raises(ValueError, match="https://"):
         native_downloader.start_native_model_download("valid.gguf", "file:///etc/passwd")
+
+
+@pytest.mark.asyncio
+async def test_pixel_preview_identity_prevents_project_and_equal_size_revision_collisions(tmp_path, monkeypatch):
+    """Ensure preview siteId hashes project identity plus sorted file paths/hashes to prevent collisions."""
+    import native_front
+    import native_llm
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True)
+    monkeypatch.setenv("ODS_WORKSPACE_DIR", str(workspace))
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+
+    shared_index = "<!DOCTYPE html><html><body><script src='app.js'></script></body></html>"
+
+    # 1. Repro case: two projects with identical index.html and equal-length differing app.js
+    a_index = native_llm.write_workspace_file("project-a/index.html", shared_index)
+    a_app = native_llm.write_workspace_file("project-a/app.js", "window.project='A';")
+    b_index = native_llm.write_workspace_file("project-b/index.html", shared_index)
+    b_app = native_llm.write_workspace_file("project-b/app.js", "window.project='B';")
+
+    a_preview, a_manifest = native_llm.create_workspace_preview_record([a_index, a_app], listener_port=3101)
+    b_preview, b_manifest = native_llm.create_workspace_preview_record([b_index, b_app], listener_port=3101)
+
+    assert len("window.project='A';") == len("window.project='B';")
+    assert a_preview["siteId"] != b_preview["siteId"]
+    assert a_manifest["relativeDirectory"] == "project-a"
+    assert b_manifest["relativeDirectory"] == "project-b"
+
+    # 2. Byte-identical project-c (exact same files as project-a) must still get a distinct siteId
+    c_index = native_llm.write_workspace_file("project-c/index.html", shared_index)
+    c_app = native_llm.write_workspace_file("project-c/app.js", "window.project='A';")
+    c_preview, c_manifest = native_llm.create_workspace_preview_record([c_index, c_app], listener_port=3101)
+    assert c_manifest["relativeDirectory"] == "project-c"
+    assert c_preview["siteId"] not in {a_preview["siteId"], b_preview["siteId"]}
+
+    async def _preview_get(path: str):
+        sent: list[dict] = []
+
+        async def fake_send(msg):
+            sent.append(msg)
+
+        handled = await native_front._handle_pixel_preview({"type": "http", "method": "GET"}, fake_send, path)
+        assert handled is True
+        status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        return status, body
+
+    # Publishing B and C must leave A's manifest & preview bound to A
+    a_manifest_disk = json.loads(
+        (workspace / ".ods_snapshots" / a_preview["siteId"] / "__ods_manifest__.json").read_text(encoding="utf-8")
+    )
+    assert a_manifest_disk["relativeDirectory"] == "project-a"
+
+    st_a, body_a = await _preview_get(f"/pixel-preview/{a_preview['siteId']}/app.js")
+    st_b, body_b = await _preview_get(f"/pixel-preview/{b_preview['siteId']}/app.js")
+    assert st_a == 200 and body_a == b"window.project='A';"
+    assert st_b == 200 and body_b == b"window.project='B';"
+
+    # 3. Equal-sized non-entry-file revision in project-a must produce a new siteId
+    a_app_rev2 = native_llm.write_workspace_file("project-a/app.js", "window.project='Z';")
+    a_rev2_preview, _ = native_llm.create_workspace_preview_record([a_index, a_app_rev2], listener_port=3101)
+    assert a_rev2_preview["siteId"] != a_preview["siteId"]
+    st_a2, body_a2 = await _preview_get(f"/pixel-preview/{a_rev2_preview['siteId']}/app.js")
+    assert st_a2 == 200 and body_a2 == b"window.project='Z';"
+
+    # 4. Reordered delivered_files must deterministically yield the same siteId
+    a_rev2_reordered, _ = native_llm.create_workspace_preview_record([a_app_rev2, a_index], listener_port=3101)
+    assert a_rev2_reordered["siteId"] == a_rev2_preview["siteId"]
+
+    # 5. Omitted sha256/sizeBytes metadata still hashes actual on-disk bytes and avoids collision
+    no_meta_a, _ = native_llm.create_workspace_preview_record(
+        [{"path": "project-a/index.html"}, {"path": "project-a/app.js"}], listener_port=3101
+    )
+    assert no_meta_a["siteId"] == a_rev2_preview["siteId"]
