@@ -88,6 +88,13 @@ function ConvertTo-ODSPortalLiteral([string]$Value) {
     return "'" + $Value.Replace("'", "''") + "'"
 }
 
+function Get-ODSNativeInstallBlockerMessage([string]$NativeRoot) {
+    # Quote the stop command with the literal helper so a root that contains
+    # an apostrophe (C:\Users\O'Neil\ods) still yields a command that parses.
+    $stopCommand = '& ' + (ConvertTo-ODSPortalLiteral (Join-Path $NativeRoot 'ods.ps1')) + ' stop'
+    return "An existing native Windows ODS installation was found at $NativeRoot (it has .env and ods.ps1). It is not automatically migrated or deleted. Stop it ($stopCommand) and migrate/remove that installation before creating a WSL stack, to avoid shared ports and Compose project conflicts. See ods/docs/WINDOWS-QUICKSTART.md."
+}
+
 function Assert-ODSPortalStateRoot([string]$StateRoot) {
     if (-not $StateRoot) { return }
     if ($StateRoot -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+(?:[\\/]|$))' -or
@@ -465,7 +472,7 @@ function Invoke-ODSPortalSetup([System.Collections.IDictionary]$Options, [string
     if ($env:OS -ne 'Windows_NT') { throw 'Run install.ps1 in Windows PowerShell. Inside Ubuntu use bash install.sh --pixel --no-hermes.' }
     if (Test-ODSPortalAdministrator) { throw 'This window is running as Administrator. Setup requires a non-elevated user session. Open PowerShell without "Run as administrator" and rerun. If every window is elevated because UAC is disabled or this is the built-in Administrator account, use a standard Windows account or enable UAC and sign in again. UAC-disabled elevated sessions are not supported. Setup requests elevation separately only for Windows prerequisites.' }
     $nativeRoot = Test-ODSNativeWindowsInstall
-    if ($nativeRoot) { throw "An existing native Windows ODS installation was found at $nativeRoot (it has .env and ods.ps1). It is not automatically migrated or deleted. Stop it (& '$(Join-Path $nativeRoot 'ods.ps1')' stop) and migrate/remove that installation before creating a WSL stack, to avoid shared ports and Compose project conflicts. See ods/docs/WINDOWS-QUICKSTART.md." }
+    if ($nativeRoot) { throw (Get-ODSNativeInstallBlockerMessage $nativeRoot) }
     Write-ODSPortalStage 1 'WINDOWS FOUNDATION' 'Checking disk space, virtualization and WSL.'
     $stop = Initialize-ODSPortalWindowsFoundation $Options $InstallerRoot $nonInteractive
     if ($null -ne $stop) { return $stop }
