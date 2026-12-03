@@ -559,6 +559,16 @@ generate_ods_env() {
             *) webui_auth="true" ;;
         esac
     fi
+    # --force resets owner settings, so only the installer environment counts.
+    local web_search_bypass
+    case "${BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL:-false}" in
+        [Tt][Rr][Uu][Ee]) web_search_bypass=true ;;
+        [Ff][Aa][Ll][Ss][Ee]) web_search_bypass=false ;;
+        *)
+            printf 'ERROR: BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL must be true or false.\n' >&2
+            return 1
+            ;;
+    esac
 
     # Build .env content (matches Phase 06 format)
     # Regenerating secrets must not move an unchanged selected checkpoint from
@@ -747,6 +757,7 @@ EMBEDDINGS_MEMORY_LIMIT=${embeddings_memory_limit}
 ENABLE_OPEN_WEBUI=${ENABLE_OPEN_WEBUI:-false}
 WEBUI_AUTH=${webui_auth}
 ENABLE_WEB_SEARCH=${ENABLE_WEB_SEARCH:-true}
+BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL=${web_search_bypass}
 WEB_SEARCH_ENGINE=searxng
 OPEN_WEBUI_LLM_BASE_URL=${open_webui_llm_base_url}
 OPEN_WEBUI_LLM_API_KEY=${open_webui_llm_api_key}

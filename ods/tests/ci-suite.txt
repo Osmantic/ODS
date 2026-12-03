@@ -148,6 +148,7 @@ tests/test-macos-native-llama-port.sh
 tests/test-macos-native-llama-stale-pid.sh
 tests/test-macos-private-log-file.sh
 tests/test-macos-status-optional-opencode.sh
+tests/test-macos-web-search-bypass.sh
 tests/test-migrate-lemonade-install.py
 tests/test-model-integrity.sh
 tests/test-model-library-coverage.py
@@ -208,6 +209,7 @@ tests/test-phase05-podman-shim.sh
 tests/test-phase06-hermes-owner-card-rerun.sh
 tests/test-phase06-secret-generation.sh
 tests/test-phase06-tier-persisted.sh
+tests/test-phase06-web-search-bypass-rerun.sh
 tests/test_searxng_source_copy_preservation.py
 tests/test-phase08-selected-images.sh
 tests/test-phase10-skip-templated-user-units.sh
