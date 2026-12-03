@@ -113,6 +113,7 @@ tests/test-installer-apt-stdin.sh
 tests/test-jetson-detection.sh
 tests/test-lean-linux-defaults.sh
 tests/test-lemonade-retirement-guard.py
+tests/test-library-llm-urls.sh
 tests/test-lifecycle-prompts-noninteractive.sh
 tests/test-linux-cloud-mode.sh
 tests/test-linux-host-agent-stop.sh
