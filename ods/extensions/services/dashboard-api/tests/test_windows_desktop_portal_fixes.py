@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1611,7 +1612,7 @@ def test_budget_tool_loop_messages_preserves_pairs_and_recalculates_allowance():
     """Verify budget_tool_loop_messages drops whole atomic pairs, shares budget, and recalculates max_tokens."""
     from context_budget import budget_tool_loop_messages, estimate_message_tokens
 
-    msgs = [
+    msgs: list[dict[str, Any]] = [
         {"role": "system", "content": "System prompt"},
         {"role": "user", "content": "Old question " + ("alpha " * 180)},
         {
@@ -1662,7 +1663,7 @@ def test_budget_tool_loop_messages_preserves_pairs_and_recalculates_allowance():
     assert big_payload["truncated"] is True
 
     # Tight non-tool prompt triggers dynamic max_tokens reduction
-    tight_msgs = [
+    tight_msgs: list[dict[str, Any]] = [
         {"role": "system", "content": "System"},
         {"role": "user", "content": "word " * 1400},
         {
@@ -1689,7 +1690,7 @@ def test_budget_tool_loop_compacts_huge_write_tool_calls_and_assistant_prose(tmp
 
     # 1. Huge 20KB write tool_call arguments on 4096 window must compact arguments while preserving call ID and path
     huge_write_args = json.dumps({"path": "index.html", "content": "<div>" + ("X" * 20000) + "</div>"})
-    write_msgs = [
+    write_msgs: list[dict[str, Any]] = [
         {"role": "system", "content": "System prompt"},
         {"role": "user", "content": "Build dashboard"},
         {
@@ -1715,7 +1716,7 @@ def test_budget_tool_loop_compacts_huge_write_tool_calls_and_assistant_prose(tmp
     assert compacted_args["truncated"] is True
 
     # 2. Huge 15KB assistant prose alongside tool_calls must compact without blowing 4096 budget
-    prose_msgs = [
+    prose_msgs: list[dict[str, Any]] = [
         {"role": "system", "content": "System prompt"},
         {"role": "user", "content": "Explain then read"},
         {
