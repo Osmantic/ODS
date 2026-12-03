@@ -168,5 +168,5 @@ a4b35b934c2f627d844dfa6a6b7dbd26ea2fbc9b:ods/extensions/services/dashboard/src/l
 7b4ca0992cefbed6d5aeefdf6c111629a75ae1c3:ods/recovery/bootstrap_current/compatibility.json:generic-api-key:14
 
 # Synthetic test key in Windows desktop installer phase contract test; not a credential.
-e9bffd20f9daf38540e686c8bac4e0e077920c77:ods/tests/contracts/test-windows-desktop-installer-phases.ps1:generic-api-key:41
-e9bffd20f9daf38540e686c8bac4e0e077920c77:ods/tests/contracts/test-windows-desktop-installer-phases.ps1:generic-api-key:75
+dcbf9520ff10a5545d6fc4a1af6a07148e4532f0:ods/tests/contracts/test-windows-desktop-installer-phases.ps1:generic-api-key:41
+dcbf9520ff10a5545d6fc4a1af6a07148e4532f0:ods/tests/contracts/test-windows-desktop-installer-phases.ps1:generic-api-key:75
