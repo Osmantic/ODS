@@ -102,14 +102,17 @@ intel_owner_setting() {
 }
 
 # Prints: <device>|<model vram MiB>|<total discrete vram MiB>|<discrete count>|<note>
-#   device: the owner's LLAMA_ARG_DEVICE, else Vulkan<index of the first discrete card>
-#   model vram: the selected card's memory; all discrete cards' memory when
-#     LLAMA_ARG_SPLIT_MODE is layer or row (the owner chose to split)
+#   device: the owner's LLAMA_ARG_DEVICE; for an owner-chosen split with no
+#     owner device, every discrete card as a comma-separated Vulkan list;
+#     otherwise Vulkan<index of the first discrete card>
+#   model vram: the runtime-selected card's memory, or the selected cards'
+#     memory when LLAMA_ARG_SPLIT_MODE is layer or row
 #   note: empty, or why the owner's device was not used for sizing
 # Returns 1 when there is no Intel discrete GPU.
 intel_gpu_selection() {
     local cards owner_device split idx slot device discrete mb
-    local count=0 total=0 first_idx="" first_mb=0 largest_mb=0 owner_mb="" note=""
+    local count=0 total=0 first_idx="" first_mb=0 largest_mb=0 note=""
+    local all_selected="" owner_selected_mb=0 owner_first_mb="" owner_selected_count=0
     cards=$(intel_gpu_cards) || return 1
     owner_device=$(intel_owner_setting LLAMA_ARG_DEVICE)
     split=$(intel_owner_setting LLAMA_ARG_SPLIT_MODE)
@@ -120,25 +123,49 @@ intel_gpu_selection() {
         total=$((total + mb))
         [[ "$mb" -gt "$largest_mb" ]] && largest_mb=$mb
         if [[ -z "$first_idx" ]]; then first_idx=$idx; first_mb=$mb; fi
-        [[ "$owner_device" == "Vulkan${idx}" ]] && owner_mb=$mb
+        if [[ -n "$all_selected" ]]; then all_selected="${all_selected},"; fi
+        all_selected="${all_selected}Vulkan${idx}"
+        case ",${owner_device}," in
+            *",Vulkan${idx},"*)
+                owner_selected_mb=$((owner_selected_mb + mb))
+                owner_selected_count=$((owner_selected_count + 1))
+                ;;
+        esac
     done <<EOF
 $cards
 EOF
     [[ $count -gt 0 ]] || return 1
 
+    if [[ -n "$owner_device" && $owner_selected_count -gt 0 ]]; then
+        local token
+        for token in ${owner_device//,/ }; do
+            while IFS='|' read -r idx slot device discrete mb; do
+                if [[ "$discrete" == "1" && "$token" == "Vulkan${idx}" ]]; then
+                    owner_first_mb=$mb
+                    break 2
+                fi
+            done <<< "$cards"
+        done
+    fi
+
     local selected="Vulkan${first_idx}" model_mb=$first_mb
     if [[ -n "$owner_device" ]]; then
         selected="$owner_device"
-        if [[ -n "$owner_mb" ]]; then
-            model_mb=$owner_mb
-        elif [[ "$owner_device" == *,* ]]; then
-            model_mb=$total
+        if [[ $owner_selected_count -gt 0 ]]; then
+            case "$split" in
+                layer|row) model_mb=$owner_selected_mb ;;
+                *) model_mb=$owner_first_mb ;;
+            esac
         else
             note="LLAMA_ARG_DEVICE=${owner_device} is not an Intel discrete GPU in Vulkan order; sizing from Vulkan${first_idx}"
         fi
+    else
+        case "$split" in
+            layer|row)
+                selected="$all_selected"
+                model_mb=$total
+                ;;
+        esac
     fi
-    case "$split" in
-        layer|row) model_mb=$total ;;
-    esac
     echo "${selected}|${model_mb}|${total}|${count}|${note}"
 }

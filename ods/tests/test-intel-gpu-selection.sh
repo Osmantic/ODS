@@ -43,6 +43,12 @@ make_card "$igpu_two" card0 0000:00:02.0 0x8086 0x7d67 128
 make_card "$igpu_two" card2 0000:04:00.0 0x8086 0xe223 130
 make_card "$igpu_two" card1 0000:08:00.0 0x8086 0xe223 129
 
+# Mixed-size discrete cards: a 12 GB B580 beside two 32 GB B70s.
+mixed_three="$tmp/mixed_three"
+make_card "$mixed_three" card0 0000:03:00.0 0x8086 0xe20b 128
+make_card "$mixed_three" card1 0000:04:00.0 0x8086 0xe223 129
+make_card "$mixed_three" card2 0000:08:00.0 0x8086 0xe223 130
+
 # A770 with i915's lmem_total_bytes (16 GB) next to an iGPU.
 a770="$tmp/a770"
 make_card "$a770" card0 0000:00:02.0 0x8086 0xa780 128
@@ -73,7 +79,17 @@ expect "iGPU + two B70: skip the iGPU, follow PCI order" \
 expect "owner LLAMA_ARG_DEVICE=Vulkan2 is kept and sized as that card" \
     "Vulkan2|32768|65536|2|" "$(selection "$igpu_two" LLAMA_ARG_DEVICE=Vulkan2)"
 expect "owner split across both cards sizes the tier from both" \
-    "Vulkan1|65536|65536|2|" "$(selection "$igpu_two" LLAMA_ARG_SPLIT_MODE=layer)"
+    "Vulkan1,Vulkan2|65536|65536|2|" "$(selection "$igpu_two" LLAMA_ARG_SPLIT_MODE=layer)"
+expect "mixed sizes: the first discrete card sizes the tier by default" \
+    "Vulkan0|12288|77824|3|" "$(selection "$mixed_three")"
+expect "mixed sizes: a split on one named card does not sum the others" \
+    "Vulkan0|12288|77824|3|" "$(selection "$mixed_three" LLAMA_ARG_DEVICE=Vulkan0 LLAMA_ARG_SPLIT_MODE=layer)"
+expect "mixed sizes: a split sums only the named subset" \
+    "Vulkan0,Vulkan2|45056|77824|3|" "$(selection "$mixed_three" LLAMA_ARG_DEVICE=Vulkan0,Vulkan2 LLAMA_ARG_SPLIT_MODE=row)"
+expect "mixed sizes: no split uses the first named card in list order" \
+    "Vulkan2,Vulkan0|32768|77824|3|" "$(selection "$mixed_three" LLAMA_ARG_DEVICE=Vulkan2,Vulkan0)"
+expect "mixed sizes: a split with no named device selects every discrete card" \
+    "Vulkan0,Vulkan1,Vulkan2|77824|77824|3|" "$(selection "$mixed_three" LLAMA_ARG_SPLIT_MODE=layer)"
 expect "i915 lmem_total_bytes gives the A770's size" \
     "Vulkan1|16384|16384|1|" "$(selection "$a770")"
 

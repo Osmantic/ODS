@@ -1680,7 +1680,7 @@ SERVICE_PORT_DEFAULTS
         # that detection selected, not Vulkan0 (an iGPU can enumerate first).
         if [[ -z "$LLAMA_ARG_DEVICE_VALUE" && "$GPU_BACKEND" == "intel" ]]; then
             LLAMA_ARG_DEVICE_VALUE="${INTEL_LLAMA_ARG_DEVICE:-}"
-            [[ "$LLAMA_ARG_DEVICE_VALUE" =~ ^Vulkan[0-9]+$ ]] || LLAMA_ARG_DEVICE_VALUE=""
+            [[ "$LLAMA_ARG_DEVICE_VALUE" =~ ^Vulkan[0-9]+(,Vulkan[0-9]+)*$ ]] || LLAMA_ARG_DEVICE_VALUE=""
         fi
         cat > "$INSTALL_DIR/.env" << ENV_EOF
 # ODS Configuration — ${TIER_NAME} Edition

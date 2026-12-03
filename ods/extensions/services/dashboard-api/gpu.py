@@ -631,22 +631,78 @@ def get_gpu_info_intel_detailed() -> Optional[list[IndividualGPU]]:
     return gpus
 
 
+def _intel_vulkan_index_by_uuid() -> dict[str, int]:
+    """Map Intel discrete GPU UUIDs to Vulkan device indices.
+
+    Vulkan indices follow PCI order across GPUs with a render node. The
+    dashboard fixtures do not create render nodes, so when no card has one,
+    every DRM card counts; that keeps the fake sysfs trees on the same
+    ordering rule as the installer fixtures.
+    """
+    import glob as _glob
+
+    entries: list[tuple[str, str, bool]] = []
+    for base in _glob.glob(f"{_DRM_SYS}/card*/device"):
+        pci_slot = os.path.basename(os.path.realpath(base))
+        if not re.match(r"^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]$", pci_slot):
+            card = os.path.basename(os.path.dirname(base))
+            match = re.search(r"card(\d+)$", card)
+            pci_slot = f"card{int(match.group(1)):05d}" if match else pci_slot
+        has_render = bool(_glob.glob(f"{base}/drm/renderD*"))
+        entries.append((pci_slot, base, has_render))
+
+    if any(has_render for _, _, has_render in entries):
+        entries = [entry for entry in entries if entry[2]]
+
+    result: dict[str, int] = {}
+    for idx, (pci_slot, base, _) in enumerate(sorted(entries, key=lambda entry: entry[0])):
+        if _read_sysfs(f"{base}/vendor") != "0x8086":
+            continue
+        if _INTEL_DISCRETE_ID.match(_read_sysfs(f"{base}/device") or ""):
+            result[f"intel-{pci_slot}"] = idx
+    return result
+
+
+def _intel_selected_gpus(gpus: list[IndividualGPU], split_mode: str) -> list[IndividualGPU]:
+    """GPUs llama.cpp can use for the model under the live device settings."""
+    vulkan_index_by_uuid = _intel_vulkan_index_by_uuid()
+    by_vulkan_index = {
+        vulkan_index: gpu
+        for gpu in gpus
+        if (vulkan_index := vulkan_index_by_uuid.get(gpu.uuid)) is not None
+    }
+    selected: list[IndividualGPU] = []
+    for token in (_live_env_value("LLAMA_ARG_DEVICE") or "").split(","):
+        match = re.fullmatch(r"Vulkan(\d+)", token.strip())
+        if not match:
+            continue
+        gpu = by_vulkan_index.get(int(match.group(1)))
+        if gpu is not None and gpu not in selected:
+            selected.append(gpu)
+
+    if split_mode in {"layer", "row"}:
+        return selected or gpus
+    if selected:
+        return selected[:1]
+    if by_vulkan_index:
+        return [by_vulkan_index[min(by_vulkan_index)]]
+    return gpus[:1]
+
+
 def get_gpu_info_intel() -> Optional[GPUInfo]:
     """Intel GPU summary for status and model fit.
 
-    llama.cpp runs the model on the one card named by LLAMA_ARG_DEVICE unless
-    LLAMA_ARG_SPLIT_MODE splits it, so with several cards and no split the
-    capacity a model can use is one card, not their sum.
+    llama.cpp runs the model on the card(s) named by LLAMA_ARG_DEVICE. With
+    no split that is one selected card; with a layer/row split it is the sum
+    of the selected cards, not every discrete card in the host.
     """
     gpus = get_gpu_info_intel_detailed()
     if not gpus:
         return None
     split_mode = (_live_env_value("LLAMA_ARG_SPLIT_MODE") or "none").strip().lower()
-    if len(gpus) > 1 and split_mode in {"", "none"}:
-        info = aggregate_gpu_details([max(gpus, key=lambda gpu: gpu.memory_total_mb)], "intel")
-        info.gpu_count = len(gpus)
-        return info
-    return aggregate_gpu_details(gpus, "intel")
+    info = aggregate_gpu_details(_intel_selected_gpus(gpus, split_mode), "intel")
+    info.gpu_count = len(gpus)
+    return info
 
 
 def get_gpu_info() -> Optional[GPUInfo]:

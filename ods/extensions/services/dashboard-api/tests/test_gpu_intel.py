@@ -140,6 +140,27 @@ class TestIntelSummary:
         assert info.memory_total_mb == 65536
         assert info.gpu_count == 2
 
+    def test_no_split_uses_selected_card_not_largest(self, sysfs, monkeypatch):
+        values = {"LLAMA_ARG_DEVICE": "Vulkan1", "LLAMA_ARG_SPLIT_MODE": "none"}
+        monkeypatch.setattr(gpu, "_live_env_value", lambda key: values.get(key, ""))
+        _card(sysfs, 0, "0x7d67")  # iGPU is Vulkan0
+        _card(sysfs, 1, "0xe20b")  # B580 is Vulkan1
+        _card(sysfs, 2, "0xe223")  # B70 is Vulkan2
+        info = gpu.get_gpu_info_intel()
+        assert info.name == "Intel Arc B580"
+        assert info.memory_total_mb == 12288
+        assert info.gpu_count == 2
+
+    def test_layer_split_sums_selected_subset(self, sysfs, monkeypatch):
+        values = {"LLAMA_ARG_DEVICE": "Vulkan0,Vulkan2", "LLAMA_ARG_SPLIT_MODE": "row"}
+        monkeypatch.setattr(gpu, "_live_env_value", lambda key: values.get(key, ""))
+        _card(sysfs, 0, "0xe20b")
+        _card(sysfs, 1, "0xe223")
+        _card(sysfs, 2, "0xe223")
+        info = gpu.get_gpu_info_intel()
+        assert info.memory_total_mb == 45056
+        assert info.gpu_count == 3
+
     @pytest.mark.parametrize("backend", ["intel", "sycl"])
     def test_get_gpu_info_routes_intel_backends(self, sysfs, monkeypatch, backend):
         monkeypatch.setenv("GPU_BACKEND", backend)
