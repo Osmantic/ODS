@@ -508,6 +508,26 @@
       "recommended": { "backend": "apple", "tier": "T1" }
     },
     {
+      "id": "intel_discrete_enterprise",
+      "match": { "vendor": "intel", "memory_type": "discrete", "min_vram_mb": 40960 },
+      "recommended": { "backend": "intel", "tier": "T4" }
+    },
+    {
+      "id": "intel_discrete_large",
+      "match": { "vendor": "intel", "memory_type": "discrete", "min_vram_mb": 20480 },
+      "recommended": { "backend": "intel", "tier": "T3" }
+    },
+    {
+      "id": "intel_discrete_medium",
+      "match": { "vendor": "intel", "memory_type": "discrete", "min_vram_mb": 12288 },
+      "recommended": { "backend": "intel", "tier": "T2" }
+    },
+    {
+      "id": "intel_discrete_entry",
+      "match": { "vendor": "intel", "memory_type": "discrete", "min_vram_mb": 0 },
+      "recommended": { "backend": "intel", "tier": "T1" }
+    },
+    {
       "id": "cpu_only",
       "match": { "vendor": "none", "memory_type": "none", "min_ram_mb": 0 },
       "recommended": { "backend": "cpu", "tier": "T1" }
