@@ -432,6 +432,35 @@ parse_nvidia_vram() {
 
 # Determine tier based on VRAM (discrete GPU)
 # T4: 48GB+ | T3: 20-47GB | T2: 12-19GB | T1: <12GB
+# Intel discrete GPUs (Arc Alchemist / Battlemage) via sysfs PCI IDs.
+# Keyed on vendor/device rather than lspci text: pci.ids renders Battlemage as
+# "Battlemage G31 [Intel Graphics]" with no "Arc" in it.
+# vram is the memory the model can use: the selected card's, or every card's
+# when the owner chose a split (installers/lib/intel-gpu.sh).
+# Output: name|count|model_vram_mb|first_device_id|vulkan(true/false)
+detect_intel_sysfs() {
+    local lib
+    lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/installers/lib/intel-gpu.sh"
+    [[ -f "$lib" ]] || return 1
+    declare -F intel_gpu_selection >/dev/null 2>&1 || . "$lib"
+    local selection count model_mb first_dev="" idx slot device discrete mb
+    selection=$(intel_gpu_selection) || return 1
+    IFS='|' read -r _ model_mb _ count _ <<< "$selection"
+    while IFS='|' read -r idx slot device discrete mb; do
+        if [[ "$discrete" == "1" ]]; then first_dev="$device"; break; fi
+    done <<< "$(intel_gpu_cards)"
+    local name=""
+    if command -v lspci >/dev/null 2>&1; then
+        name=$(lspci 2>/dev/null | grep -iE 'VGA|Display|3D' | grep -i 'Intel' \
+            | grep -viE 'Lake|UHD|Iris' | sed 's/.*: //' | head -1)
+    fi
+    [[ -z "$name" ]] && name="Intel Arc ($first_dev)"
+    [[ $count -gt 1 ]] && name="$name x $count"
+    local vulkan=false
+    compgen -G "/usr/share/vulkan/icd.d/intel*.json" >/dev/null 2>&1 && vulkan=true
+    printf '%s|%s|%s|%s|%s\n' "$name" "$count" "$model_mb" "$first_dev" "$vulkan"
+}
+
 get_tier() {
     local vram_mb=$1
     local vram_gb=$((vram_mb / 1024))
@@ -688,6 +717,23 @@ main() {
             gpu_temp=$(clamp_int "$gpu_temp" 0 130)
             gpu_power=$(clamp_int "$gpu_power" 0 2000)
             gpu_busy=$(clamp_int "$gpu_busy" 0 100)
+        fi
+    fi
+
+    # Try Intel discrete (Arc / Battlemage) if nothing else matched
+    if [[ -z "$gpu_name" ]]; then
+        local intel_out=""
+        if intel_out=$(detect_intel_sysfs 2>/dev/null); then
+            local _i_count _i_vram _i_dev _i_vk
+            IFS='|' read -r gpu_name _i_count _i_vram _i_dev _i_vk <<< "$intel_out"
+            gpu_count=$(as_int "$_i_count")
+            gpu_vram_mb=$(as_int "$_i_vram")
+            gpu_type="intel"
+            gpu_architecture="xe"
+            memory_type="discrete"
+            device_id="$_i_dev"
+            vulkan_available="$_i_vk"
+            driver_loaded="true"
         fi
     fi
 

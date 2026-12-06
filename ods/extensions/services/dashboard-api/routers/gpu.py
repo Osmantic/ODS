@@ -20,6 +20,7 @@ from gpu import (
     aggregate_gpu_details,
     decode_gpu_assignment,
     get_gpu_info_amd_detailed,
+    get_gpu_info_intel_detailed,
     get_gpu_info_apple,
     get_gpu_info_nvidia_detailed,
     get_gpu_info_windows_host,
@@ -79,6 +80,8 @@ def _get_raw_gpus(gpu_backend: str) -> Optional[list[IndividualGPU]]:
         if info is None:
             return None
         return [_apple_info_to_individual(info)]
+    if gpu_backend in {"intel", "sycl"}:
+        return get_gpu_info_intel_detailed()
     if gpu_backend == "amd":
         result = get_gpu_info_amd_detailed()
         if result:
