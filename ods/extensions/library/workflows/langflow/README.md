@@ -66,8 +66,8 @@ curl -X POST http://localhost:5678/webhook/langflow-run \
 ## Integration with ODS
 
 Connect Langflow to ODS's LLM:
-1. In Langflow, add an "Ollama" or "OpenAI" component
-2. Set Base URL: `http://llama-server:8000/v1`
+1. In Langflow, add an "OpenAI" component (ODS serves an OpenAI-compatible API, not the Ollama API)
+2. Set its base URL field to the `LLM_API_URL` value from ODS's `.env` followed by `/v1`; on a local Docker model this is usually `http://llama-server:8080/v1`, and any non-empty API key works. If `LLM_API_URL` is `http://litellm:4000`, use `LITELLM_KEY` from `.env` as the API key
 3. Use local models already downloaded
 
 ## Langflow vs Flowise
