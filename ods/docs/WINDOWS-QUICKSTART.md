@@ -40,8 +40,8 @@ Every stage asks before changing anything. Answer `y` to continue.
 4. **Checks.** Setup requires WSL 0.67.6 or newer, WSL2, a non-root default user and systemd, and stops with instructions otherwise. If an existing Ubuntu has systemd off, setup asks to turn it on (`[boot] systemd=true` in `/etc/wsl.conf`, other settings kept) and restarts that distribution.
 5. **Docker connection.** Setup starts Docker Desktop if needed and waits up to 10 minutes for its engine. It then waits up to a minute for `docker info` to work inside Ubuntu, because Docker Desktop connects to a distribution a few seconds after it starts. If it still does not, setup shows the exact steps (Docker Desktop > Settings > Resources > WSL integration > turn on the distribution > **Apply & restart**), brings Docker Desktop to the front and continues by itself as soon as Docker answers inside Ubuntu. Setup never edits Docker's settings or stops Docker Desktop. `docker compose version` must also work.
    For WSL NAT with Docker Desktop, setup prepares the current private Ubuntu address for the authenticated ODS host agent. Full `ods start` refreshes automatically managed addresses after WSL restarts. Explicit `ODS_AGENT_BIND` or `ODS_AGENT_HOST` settings are preserved on setup reruns.
-   With an NVIDIA GPU, update the Windows driver to 570 or newer first. Setup checks that Ubuntu sees the GPU and that Docker Desktop exposes its NVIDIA runtime, and stops before any Linux changes if not. Never install NVIDIA drivers or the container toolkit inside Ubuntu; see the [WSL2 GPU guide](WINDOWS-WSL2-GPU-GUIDE.md).
-   With an AMD GPU (and no NVIDIA driver), the model runs in llama.cpp's `llama-server.exe` (Vulkan) on Windows, because Docker Desktop passes only NVIDIA GPUs into WSL containers. Setup reads the GPU and its memory in Windows and picks the model the native Windows installer would. It asks to download the pinned llama.cpp Vulkan build from github.com/ggml-org into `%LOCALAPPDATA%\ODS\llama.cpp` (size and SHA-256 checked before extraction) and checks that it starts and sees the GPU (`--version`, `--list-devices`). It downloads the model once to `%LOCALAPPDATA%\ODS\lemonade\models` (checksum verified) and runs llama-server on `127.0.0.1`, with an API key, through the `ODSLlamaServerRuntime-<Windows SID>` scheduled task, which starts at sign-in. llama-server gets port 8080, or the first free one of 18080 and 28080 when another program holds it; set `AMD_INFERENCE_PORT` to choose one. Setup proves the model on the GPU before Ubuntu is touched, then passes the `--native-llm-*` options and the GPU tier to the Linux installer. The API key travels in an environment variable, never on a command line; containers reach the server at `host.docker.internal`. An AMD GPU without enough memory for a catalog model, declining the download, or no usable Vulkan device keeps the CPU route. An installation that ran Lemonade Server moves to llama.cpp on a rerun; see [AMD GPUs now run on llama.cpp](MIGRATION-LEMONADE-TO-LLAMACPP.md).
+   With an NVIDIA GPU, update the Windows driver to 570 or newer first. Setup checks that Ubuntu sees the GPU and that Docker Desktop exposes its NVIDIA runtime, and stops before any Linux changes if not. Never install NVIDIA drivers or the container toolkit inside Ubuntu; see the [WSL2 GPU guide](setup/WINDOWS-WSL2-GPU-GUIDE.md).
+   With an AMD GPU (and no NVIDIA driver), the model runs in llama.cpp's `llama-server.exe` (Vulkan) on Windows, because Docker Desktop passes only NVIDIA GPUs into WSL containers. Setup reads the GPU and its memory in Windows and picks the model the native Windows installer would. It asks to download the pinned llama.cpp Vulkan build from github.com/ggml-org into `%LOCALAPPDATA%\ODS\llama.cpp` (size and SHA-256 checked before extraction) and checks that it starts and sees the GPU (`--version`, `--list-devices`). It downloads the model once to `%LOCALAPPDATA%\ODS\lemonade\models` (checksum verified) and runs llama-server on `127.0.0.1`, with an API key, through the `ODSLlamaServerRuntime-<Windows SID>` scheduled task, which starts at sign-in. llama-server gets port 8080, or the first free one of 18080 and 28080 when another program holds it; set `AMD_INFERENCE_PORT` to choose one. Setup proves the model on the GPU before Ubuntu is touched, then passes the `--native-llm-*` options and the GPU tier to the Linux installer. The API key travels in an environment variable, never on a command line; containers reach the server at `host.docker.internal`. An AMD GPU without enough memory for a catalog model, declining the download, or no usable Vulkan device keeps the CPU route. An installation that ran Lemonade Server moves to llama.cpp on a rerun; see [AMD GPUs now run on llama.cpp](operations/MIGRATION-LEMONADE-TO-LLAMACPP.md).
 6. **ODS.** A new installation runs the Linux installer with `--pixel --no-hermes`. A rerun (an update) leaves out `--no-hermes`, so a Hermes that you added from the Extensions Library stays on. When Ubuntu asks for your `[sudo] password`, type the Ubuntu password; nothing appears while you type.
 7. **Verification.** The wrapper verifies Pixel gateway/ingress services, private ingress health, the dashboard HTTP endpoint and the authenticated Portal availability API. A dashboard that opens while its agent is unavailable is a failed verification. On success it opens Portal and creates the **ODS** app on the desktop and in the Start menu: Portal in its own Microsoft Edge window, with the ODS icon. To keep it on the taskbar, right-click its taskbar icon and choose Pin to taskbar. Without Edge it creates an **ODS Portal** desktop web link instead. Neither is made in `-NonInteractive` runs. Send a message in Portal to verify model generation too.
 
@@ -166,7 +166,7 @@ retried without restarting Windows.
 
 ## GPU placement
 
-Pixel is the agent, not the model server. NVIDIA runs the model inside WSL (Docker Desktop's NVIDIA runtime). AMD runs it in `llama-server.exe` on Windows (see step 5); ROCm is not used in WSL. Without a usable GPU the model runs on the CPU. See [WSL2 GPU guide](WINDOWS-WSL2-GPU-GUIDE.md).
+Pixel is the agent, not the model server. NVIDIA runs the model inside WSL (Docker Desktop's NVIDIA runtime). AMD runs it in `llama-server.exe` on Windows (see step 5); ROCm is not used in WSL. Without a usable GPU the model runs on the CPU. See [WSL2 GPU guide](setup/WINDOWS-WSL2-GPU-GUIDE.md).
 
 For AMD, Windows setup automatically passes `--native-llm-host-transport model-router` to the Linux installer and saves `ODS_HOST_LLM_TRANSPORT=model-router` in the runtime `.env`. Windows and Ubuntu can have different localhost listeners. The WSL host agent therefore checks the Windows model through this installation's running model-router container, using its configured `host.docker.internal` endpoint. Before sending a request, it checks the container's ODS labels, installation mounts and llama-server endpoint. Missing or mismatched ownership keeps the route unverified; model identity, context and a successful completion are still required for readiness.
 
@@ -207,92 +207,17 @@ These controls appear only after ODS verifies the task, Windows account, WSL ins
 
 ## Existing native Windows installations
 
-Setup detects native runtimes at `ODS_HOME` or `%USERPROFILE%\ods` and stops to avoid competing stacks. Check any older custom location yourself. No data migration or deletion is automatic. Preserve needed data and migrate/remove the old deployment before switching; removal is destructive and your explicit choice.
-
-Manage existing native installations using their own `ods.ps1`. The native implementation remains at `ods/installers/windows/install-windows.ps1` for maintenance, not the recommended new-install path. Native commands do not manage the WSL runtime.
-
-### Moving from v2.6.0
-
-First establish whether v2.6.0 is native Windows or already installed inside WSL.
-The new PowerShell entry point is not an automatic native-to-WSL data converter.
-
-For **native Windows**, keep the old deployment until you have a recoverable
-backup of its runtime directory, private configuration, model files and Docker
-volume data, plus application-level exports of histories or workflows you need.
-Record its exact version/source and startup tasks. Do not paste credentials into
-diagnostic logs. Stop the old deployment with its own CLI and retire only its
-verified startup entries and Compose resources before creating the WSL stack;
-stopped containers can still trigger the related-install guard. Do not reset
-Docker Desktop, delete unrelated volumes, or bypass the conflict guard to run
-both deployments on the same ports/project.
-
-After preserving that backup, use the old deployment's supported removal flow
-if you choose to retire it. Install into the chosen Ubuntu distribution and a
-Linux runtime directory. Restore supported application exports deliberately;
-do not copy a native Windows `.env` wholesale into WSL because paths, endpoints
-and runtime ownership differ. The installer does not automatically import old
-application histories, volumes or native model registrations. Keep the backup
-until Portal, required apps, model changes and a full Windows sign-in cycle are
-verified. For rollback, stop the new WSL deployment first, then restore the old
-version and its matching data/volumes; never start both stacks together.
-
-For **an existing WSL installation**, rerun setup for that same distribution and
-absolute Linux runtime directory. The Linux installer updates that directory and
-preserves its data and secrets; retain a backup before the update. It does not
-upgrade an Ubuntu 22.04 distribution in place: select a qualified Ubuntu
-24.04/26.04 distribution and plan data migration separately. NVIDIA still needs
-the Windows driver and Docker GPU checks described above. A successful update
-does not replace the post-sign-in generation check on that computer.
-
-To remove a native installation completely before switching (containers, Docker volumes, data and models; this cannot be undone), run from its runtime folder:
-
-```powershell
-cd $env:USERPROFILE\ods
-.\ods.ps1 uninstall --force
-```
+Setup stops when it finds an older native runtime; it does not migrate or delete
+it. Follow [legacy migration and removal](WINDOWS-TROUBLESHOOTING-GUIDE.md#existing-native-windows-installations)
+before switching. The legacy `.\ods.ps1 uninstall --force` command is destructive
+and belongs only to that old runtime, after preserving the required backup.
 
 ## Retained Pixel sandbox after recreating Ubuntu
 
-Removing an Ubuntu distribution does not remove images from Docker Desktop.
-If Pixel reports `Shared live sandbox tag exists without an active Pixel release`,
-the shared `openclaw-sandbox:bookworm-slim` tag can still belong to the previous
-installation. For example, its sandbox can be built for UID 1000 while the new
-Ubuntu account is UID 1001. A matching Pixel version alone is insufficient.
-This is separate from the `unsafe-inspection-docker` executable-permissions error.
-
-In the new Ubuntu terminal, run this recovery helper from your installation
-folder (replace `~/ods` if you chose another folder):
-
-```bash
-bash ~/ods/scripts/recover-retired-pixel-sandbox.sh
-```
-
-The helper shows the Docker engine, exact image, Pixel version, old UID and
-current UID, then checks all containers using that image, including stopped
-containers. It refuses an active local Pixel release, invalid image labels,
-Docker failures, consumers, or changed identities. Run it as your Ubuntu
-account, without `sudo`.
-
-No listed containers does not prove that another WSL installation has stopped
-using this shared tag. Check those installations too. Type `RETIRED` only after
-you have confirmed that **all old installations using the tag are retired** and
-that no Docker/Pixel installation or recovery runs in parallel. Pressing Enter
-or providing no input stops without changing any tags. If another installation
-still uses the tag, retain it and use a separate Docker engine for the new
-deployment, or retire the old deployment through its own uninstall.
-
-After confirmation, the helper preserves the old image under
-`pixel-sandbox-retained:sha256-<complete-image-id>`, rechecks the engine, image,
-retention tag and consumers, and removes **only the old shared tag**. Docker
-has no atomic compare-and-remove operation for shared tags, so other
-installation work must remain stopped until the helper exits. It does not
-remove the image by ID, prune images/volumes, reset Docker Desktop, or retag
-Pixel's new candidate.
-
-When the helper reports success, rerun the same ODS installation command.
-Pixel validates and activates the new account's candidate itself. If recovery
-stops, read its reason and inspect the current state; do not retry with force
-or edit UID labels.
+For `Shared live sandbox tag exists without an active Pixel release`, follow
+the [retained-sandbox recovery procedure](WINDOWS-TROUBLESHOOTING-GUIDE.md#retained-pixel-sandbox-after-recreating-ubuntu).
+It checks ownership and consumers before changing the shared tag; do not prune
+Docker state or bypass the guard.
 
 ## Uninstall WSL ODS
 
@@ -317,3 +242,9 @@ not manage are preserved. The disabled task, the llama.cpp runtime in
 Windows. Deleting the task or those files is an additional, explicit choice.
 
 References: [Microsoft WSL commands](https://learn.microsoft.com/en-us/windows/wsl/basic-commands), [Docker WSL integration](https://docs.docker.com/desktop/features/wsl/).
+
+## Relocated reference sections
+
+<a id="moving-from-v260"></a>
+
+[Relocated section](WINDOWS-TROUBLESHOOTING-GUIDE.md#moving-from-v260).

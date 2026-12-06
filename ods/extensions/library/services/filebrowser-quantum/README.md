@@ -50,8 +50,10 @@ Playground. Automatic Portal project association remains separate work. Office
 document previews do not imply a running OnlyOffice editing server; that would
 require its own actual integration. No public shares are created on installation.
 
-The stable release uses its legacy database format. Do not replace the pinned
-image with `beta`/v2 without the upstream migration procedure and backups.
+The pinned **1.5.6-stable** release uses its legacy database format. Current
+upstream setup documentation covers v2; it is not the configuration contract for
+this ODS recipe. Do not replace the pinned image without the upstream migration
+procedure, backups and separate ODS validation.
 
 ## Verification status
 
@@ -62,5 +64,5 @@ not yet runtime-validated.** `/health` reports service readiness, not successful
 account setup or access to uploaded files. No app container was started here.
 
 - [Pinned source](https://github.com/gtsteffaniak/filebrowser/tree/v1.5.6-stable)
-- [Stable Docker instructions](https://filebrowserquantum.com/en/docs/getting-started/docker-v1.5.x/)
-- [Stable configuration](https://filebrowserquantum.com/en/docs/getting-started/config-v1.5.x/)
+- [Current upstream Docker instructions (v2)](https://filebrowserquantum.com/en/docs/getting-started/docker/)
+- [Current upstream configuration (v2)](https://filebrowserquantum.com/en/docs/getting-started/config/)

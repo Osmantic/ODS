@@ -5,6 +5,10 @@ applies to original ODS code **except** the Pixel source under `vendor/pixel/`
 and material carrying separate third-party notices. It does not relicense
 downloaded service images, model weights, bundled fonts or artwork.
 
+Portal is the public-facing assistant name. Its bundled runtime retains the Pixel
+codename in source paths and the license title. The README badge
+"Portal: ODS-only" refers to that runtime.
+
 Pixel is source-available under the separate
 [Pixel License for ODS](vendor/pixel/LICENSE.md). It allows personal and
 commercial use, modification, and redistribution of Pixel **within ODS**,

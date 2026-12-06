@@ -100,12 +100,12 @@ The default applies only where the pinned llama.cpp build has the benchmarked im
 
 | Runtime | llama.cpp | Default |
 |---|---|---|
-| NVIDIA Docker (`docker-compose.nvidia.yml`) | b9014 | `ngram-mod` |
+| NVIDIA Docker (`docker-compose.nvidia.yml`) | b11429; CUDA 13 variant for compute capability 12.1 via `config/backends/nvidia.json` | `ngram-mod` unless a model profile overrides it |
 | CPU Docker (`docker-compose.cpu.yml`) | b9014 | `ngram-mod` |
 | Native macOS Metal | b9014 (installs from before this pin keep b8210) | `ngram-mod` when the installed binary supports it; none on b8210 |
 | AMD Docker (`docker-compose.amd.yml`, Vulkan; `docker-compose.amd-rocm.yml` adds ROCm) | b9014 | none (not measured on AMD) |
 | Intel Docker (`docker-compose.intel.yml`, started by hand; the installer uses `docker-compose.arc.yml`) | b9014 | none (not measured on Intel) |
-| Intel Arc local build (`docker-compose.arc.yml`) | source default b9014; the installer does not build this image, and b9014 has not been built on its oneAPI 2025.0.0 base | none |
+| Intel Arc local build (`docker-compose.arc.yml`) | source default b9014; the installer omits this image from its explicit build list, and no successful build receipt is recorded here | none |
 | Apple Docker (`docker-compose.apple.yml`) | b9014 | none |
 | Native Windows llama-server (Vulkan fallback) | b9014 for fresh installs; existing installs keep b8248 until `<install>\llama-server` is deleted and the installer re-run | none (not measured on Windows) |
 | Registered native model-store profiles | qualified executable | none; the profile keeps its own argument list |

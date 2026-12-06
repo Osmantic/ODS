@@ -163,7 +163,7 @@ adds diagnoses when the evidence contradicts the selected mode:
   runtime (`ODS_MODE=lemonade`, `LLM_BACKEND=lemonade`,
   `LEMONADE_EXTERNAL=true` or `AMD_INFERENCE_RUNTIME=lemonade`). Rerun the
   installer to move the settings to llama.cpp; see
-  [AMD GPUs now run on llama.cpp](MIGRATION-LEMONADE-TO-LLAMACPP.md).
+  [AMD GPUs now run on llama.cpp](operations/MIGRATION-LEMONADE-TO-LLAMACPP.md).
 - `ODS-RUNTIME-MODE-UNKNOWN`: `.env` contains an unrecognized `ODS_MODE`.
 - `ODS-RUNTIME-CLOUD-OVERLAY-MISSING`: `ODS_MODE=cloud` but cached
   `.compose-flags` does not include `docker-compose.cloud.yml`.

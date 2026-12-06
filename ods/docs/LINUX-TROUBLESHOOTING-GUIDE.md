@@ -2,7 +2,7 @@
 
 Structured reference for **Linux install and runtime** issues. When you run `./scripts/linux-install-preflight.sh` or `./ods-preflight.sh --install-env`, each line uses a **check ID**. Use this document to jump from an ID to likely causes and fixes.
 
-**Related:** [INSTALL-TROUBLESHOOTING.md](INSTALL-TROUBLESHOOTING.md), [TROUBLESHOOTING.md](TROUBLESHOOTING.md), [LINUX-PORTABILITY.md](LINUX-PORTABILITY.md), [FIELD-INSTALL-REPORT-LINUX.md](FIELD-INSTALL-REPORT-LINUX.md).
+**Related:** [INSTALL-TROUBLESHOOTING.md](INSTALL-TROUBLESHOOTING.md), [TROUBLESHOOTING.md](TROUBLESHOOTING.md), [LINUX-PORTABILITY.md](setup/LINUX-PORTABILITY.md), [FIELD-INSTALL-REPORT-LINUX.md](operations/FIELD-INSTALL-REPORT-LINUX.md).
 
 ---
 
@@ -49,7 +49,8 @@ JSON output includes `schema_version`, `kind: linux-install-preflight`, `distro`
 **Fixes:**
 
 - Install **Docker Compose v2** (plugin): often package `docker-compose-plugin` (Debian/Ubuntu) or equivalent.
-- Legacy: install standalone `docker-compose` v1 if you must (less ideal).
+- The diagnostic may detect legacy `docker-compose`, but the maintained ODS
+  path requires Compose v2. Do not treat legacy detection as qualification.
 
 Verify:
 
@@ -306,7 +307,7 @@ can make Dashboard persistence unavailable again.
 
 ## Getting help
 
-When opening an issue, attach a **field install report** (see [FIELD-INSTALL-REPORT-LINUX.md](FIELD-INSTALL-REPORT-LINUX.md)) and the JSON from:
+When opening an issue, attach a **field install report** (see [FIELD-INSTALL-REPORT-LINUX.md](operations/FIELD-INSTALL-REPORT-LINUX.md)) and the JSON from:
 
 ```bash
 ./scripts/linux-install-preflight.sh --json

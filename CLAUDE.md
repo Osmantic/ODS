@@ -22,7 +22,7 @@ Within `ods/`:
 - **`extensions/services/`** — 31 bundled services, each a directory with `manifest.yaml` + optional `compose.yaml` and GPU overlays
 - **`extensions/library/`** — optional extension catalog, templates, workflows, and manifest schema used by the dashboard Extensions page
 - **`docker-compose.base.yml`** — core service definitions; `docker-compose.{amd,nvidia,apple}.yml` are GPU overlays
-- **`ods-cli`** — main Bash CLI for managing the stack; keep changes narrow and follow `docs/ODS_CLI_DECOMPOSITION.md` for behavior-preserving split work
+- **`ods-cli`** — main Bash CLI for managing the stack; keep changes narrow and follow `docs/history/plans/ODS_CLI_DECOMPOSITION.md` for behavior-preserving split work
 - **`config/`** — backend configs (`backends/amd.json`, `nvidia.json`, etc.), GPU database, LiteLLM config, hardware classes
 - **`extensions/services/dashboard-api/`** — Python FastAPI backend (with `routers/`, `tests/`)
 - **`extensions/services/dashboard/`** — React + Vite + Tailwind frontend (`src/`)

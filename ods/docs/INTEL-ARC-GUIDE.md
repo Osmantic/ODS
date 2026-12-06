@@ -1,288 +1,167 @@
 # Intel Arc GPU Guide
 
-*Last updated: 2026-10-04*
+*Source reviewed: 2026-12-06*
 
-ODS supports Intel Arc discrete GPUs via the **llama.cpp SYCL backend**
-(`docker-compose.arc.yml`). This guide covers supported hardware, driver setup,
-known limitations, and performance expectations.
+Intel Arc is an **experimental Linux SYCL path**. The checkout includes detection,
+tier mappings and Compose overlays, but does not establish an accepted Arc
+installation or measured throughput. The [Support Matrix](SUPPORT-MATRIX.md) and
+[Validation Matrix](releases/VALIDATION-MATRIX.md) define that boundary.
 
----
+The default source-build path also has an installer gap: phase 08 skips the local
+SYCL image, and phase 11 does not include `llama-server` in its explicit build
+list before launching with `--no-build --pull never`. Do not assume a fresh Arc
+install will prepare its inference image automatically.
 
-## Supported Hardware
+## Hardware and model selection
 
-### Tier: ARC  (≥ 12 GB VRAM)
+The [Linux detector](../installers/lib/detection.sh) checks an Intel Arc VGA name
+from `lspci` and a limited set of Intel PCI device IDs in sysfs. This covers an
+A-series detection path; it does not establish recognition of every Arc card or
+B-series support. It reads VRAM from `lmem_total_bytes`, so review the reported
+memory before accepting a tier.
 
-| GPU | VRAM | Estimated tok/s | Concurrent users | Model |
-|-----|------|----------------|-----------------|-------|
-| Arc A770 | 16 GB | ~35 | 3–5 | Qwen3.5 9B Q4\_K\_M |
-| Arc B580 (untested) | 12 GB | ~30 | 2–4 | Qwen3.5 9B Q4\_K\_M |
+The [tier map](../installers/lib/tier-map.sh) defines these fallback values:
 
-### Tier: ARC\_LITE  (< 12 GB VRAM)
+| Installer tier | Intended memory class | Qwen profile fallback | Gemma 4 profile fallback | Fallback context |
+|---|---|---|---|---:|
+| `ARC` | 12 GB+; A770 is the source example | Qwen3.5 9B Q4_K_M | Gemma 4 E4B Q4_K_M | 32,768 |
+| `ARC_LITE` | Below 12 GB; A750/A380 are the source examples | Qwen3.5 4B Q4_K_M | Gemma 4 E2B Q4_K_M | 16,384 |
 
-| GPU | VRAM | Estimated tok/s | Concurrent users | Model |
-|-----|------|----------------|-----------------|-------|
-| Arc A750 | 8 GB | ~20 | 1–2 | Qwen3.5 4B Q4\_K\_M |
-| Arc A380 | 6 GB | ~15 | 1 | Qwen3.5 4B Q4\_K\_M |
-| Arc A310 | 4 GB | ~10 | 1 | Qwen3.5 4B Q4\_K\_M (tight) |
+These are installer identifiers, not qualification ratings or model-fit promises.
+The [catalog selector](../scripts/select-model.py) normally refines the choice
+from [model metadata](../config/model-library.json), the requested profile and
+available memory. The resulting model and context can differ from this table.
+A catalog choice alone does not qualify the pinned SYCL binary for that model.
+No verified A310 fit, concurrent-user capacity or Arc performance benchmark is
+recorded here.
 
-> **A310 note:** 4 GB VRAM is borderline for Qwen3.5 4B Q4\_K\_M (~3.3 GB).
-> The model will load but leaves little headroom for KV cache.
-> Consider `--ctx-size 4096` (set `CTX_SIZE=4096` in `.env`) to reduce pressure.
+## Host Driver Setup
 
-### Future / untested
+Use drivers and packages appropriate to the actual Linux distribution, kernel
+and GPU. The checkout does not provide a validated driver-install recipe for
+every Ubuntu/Debian release. Both overlays require host GPU access through
+`/dev/dri`; their source notes identify Level Zero and OpenCL runtimes.
 
-Intel Arc B-series (Battlemage) cards are untested. Hardware detection does not
-map any Arc card to these tiers yet (see [Installation](#installation)), so pass
-`--tier ARC` for cards with 12 GB or more and `--tier ARC_LITE` below that.
-
----
-
-## Host Driver Setup (Ubuntu / Debian)
-
-### 1 — Add Intel GPU repository
-
-```bash
-# Import Intel GPG key and repo
-wget -qO - https://repositories.intel.com/gpu/intel-graphics.key \
-  | sudo gpg --dearmor -o /usr/share/keyrings/intel-graphics.gpg
-
-echo "deb [arch=amd64 signed-by=/usr/share/keyrings/intel-graphics.gpg] \
-  https://repositories.intel.com/gpu/ubuntu jammy unified" \
-  | sudo tee /etc/apt/sources.list.d/intel-gpu-jammy.list
-
-sudo apt update
-```
-
-### 2 — Install kernel and user-mode drivers
+Before trying the experimental overlay, inspect the host:
 
 ```bash
-# Kernel module + firmware (i915 / xe)
-sudo apt install -y linux-headers-$(uname -r) \
-    intel-i915-dkms intel-fw-gpu
-
-# Level Zero runtime (required for SYCL)
-sudo apt install -y intel-level-zero-gpu level-zero
-
-# OpenCL runtime (required for llama.cpp OpenCL fallback)
-sudo apt install -y intel-opencl-icd
-
-# Monitoring tools (optional but recommended)
-sudo apt install -y intel-gpu-tools clinfo
+lspci | grep -i 'VGA\|Display\|3D'
+ls -l /dev/dri
+getent group video
+getent group render
+clinfo
+ze_info
 ```
 
-### 3 — Add user to GPU groups
-
-```bash
-sudo usermod -aG video,render $USER
-# Re-login (or newgrp render) for the change to take effect
-```
-
-### 4 — Verify
-
-```bash
-# Should list Intel Arc as an OpenCL device
-clinfo | grep -A3 "Device Name"
-
-# Should show Level Zero GPU
-ze_info 2>/dev/null | grep -i "device name" || \
-    ldconfig -p | grep libze_loader
-
-# Should show render node
-ls -la /dev/dri/renderD*
-
-# Live GPU usage (Ctrl+C to exit)
-sudo intel_gpu_top
-```
-
----
+The last two commands require their corresponding diagnostic tools. A library
+being installed does not prove that the runtime can enumerate or use the GPU.
+Host group membership and the numeric `VIDEO_GID`/`RENDER_GID` passed to the
+container must permit access to its render device.
 
 ## Installation
 
-Hardware detection does not identify Intel Arc yet, so pass the tier yourself:
+From the checkout's `ods/` directory, the installer accepts explicit tier
+selection when detection is unsuitable:
 
 ```bash
-./install.sh --tier ARC        # Arc cards with 12 GB or more (A770)
-./install.sh --tier ARC_LITE   # Arc cards under 12 GB (A750, A380)
+./install.sh --tier ARC
+./install.sh --tier ARC_LITE
 ```
+
+Use only the tier appropriate to the reported hardware. These commands select an
+experimental path; they do not close the image-build or hardware-acceptance gaps.
+Read [Installer Trust](INSTALLER_TRUST.md) before choosing an install source.
 
 ### What the installer does for Intel Arc
 
-1. **Phase 01 (preflight)** — checks disk space (≥ 20 GB for model download)
-2. **Phase 02 (detection)** — confirms Arc via `lspci` + sysfs, validates Level Zero,
-   `/dev/dri`, `intel_gpu_top`, and `video`/`render` group membership
-3. **Phase 05 (docker)** — validates `docker-compose.arc.yml` syntax
-4. **Phase 06 (directories)** — writes `.env` with `GPU_BACKEND=sycl`,
-   `N_GPU_LAYERS=99`, `VIDEO_GID`, `RENDER_GID`, and Intel oneAPI env vars
-5. **Phase 07 (devtools)** — installs OpenCode and CLI tooling
-6. **Phase 08 (launch)** — runs `docker compose -f docker-compose.base.yml -f docker-compose.arc.yml up -d`
-
----
+- [Phase 02](../installers/phases/02-detection.sh) runs detection, includes
+  additional checks when the detector reports the Intel backend, resolves the
+  tier and refines model selection through the catalog.
+- [Compose selection](../installers/lib/compose-select.sh) prefers
+  `docker-compose.arc.yml` for the Arc tier/backend when no capability-profile
+  overlay set takes precedence.
+- [Phase 06](../installers/phases/06-directories.sh) writes the selected model,
+  context, backend, GPU group IDs and oneAPI settings to `.env`. It preserves an
+  existing `ONEAPI_DEVICE_SELECTOR` override.
+- [Phase 08](../installers/phases/08-images.sh) skips pre-pulling the local SYCL
+  image. [Phase 11](../installers/phases/11-services.sh) launches services with
+  builds disabled; its explicit local-image list currently omits `llama-server`.
 
 ## Docker Compose Overlay
 
-ODS provides two Intel Arc overlays:
+Both files are in `ods/`:
 
-| File | Image | When to use |
-|------|-------|-------------|
-| `docker-compose.arc.yml` | Built locally from `intel/oneapi-basekit` | Default. Requires `docker compose up --build` on first run (~10–20 min). |
-| `docker-compose.intel.yml` | Pre-built `ghcr.io/ggml-org/llama.cpp:server-intel-*` | Quick start — no build time. Set `LLAMA_ARC_IMAGE=<tag>` in `.env`. |
+| Overlay | Inference image | Override |
+|---|---|---|
+| [`docker-compose.arc.yml`](../docker-compose.arc.yml) | Local build from `intel/oneapi-basekit`; default llama.cpp source tag `b9014` with a checked commit | `LLAMA_ARC_IMAGE`; build inputs `LLAMA_TAG`, `LLAMA_COMMIT`, `ONEAPI_VERSION` |
+| [`docker-compose.intel.yml`](../docker-compose.intel.yml) | Digest-pinned `server-intel-b9014` image | `LLAMA_SERVER_IMAGE` |
 
-### Manual compose start
+The second overlay is available for manual use and as the resolver's fallback
+when the Arc overlay is absent. Setting an image variable does not change which
+overlay the installer selects. A replacement image and model need their own
+compatibility check; retain exact source and digest identities.
+
+### Manual build inspection
+
+With the intended `.env` and model paths prepared, these commands resolve the
+minimal inference overlay and explicitly build its local image:
 
 ```bash
-# Build and start (first time ~10–20 min build)
-docker compose -f docker-compose.base.yml -f docker-compose.arc.yml up -d --build
-
-# Subsequent starts (no rebuild)
-docker compose -f docker-compose.base.yml -f docker-compose.arc.yml up -d
-
-# Skip local build — use a pre-built image
-LLAMA_ARC_IMAGE=ghcr.io/ggml-org/llama.cpp:server-intel-b9014@sha256:9c7bbaad3663523a3deb8927d3cfbf58d33f00a7634c69843e9eeeda01568c1b \
-  docker compose -f docker-compose.base.yml -f docker-compose.arc.yml up -d
+docker compose -f docker-compose.base.yml -f docker-compose.arc.yml config
+docker compose -f docker-compose.base.yml -f docker-compose.arc.yml build llama-server
 ```
+
+This is image preparation, not an installed application acceptance check. Use the
+complete resolved service stack for installation and operation; extension layers
+are separate from the minimal example above.
 
 ### Key `.env` variables for Arc
 
-```dotenv
-GPU_BACKEND=sycl
-N_GPU_LAYERS=99
-VIDEO_GID=44          # auto-set by installer
-RENDER_GID=992        # auto-set by installer
-ONEAPI_DEVICE_SELECTOR=level_zero:gpu   # level_zero:0 on hosts with more than one Intel GPU
-ZES_ENABLE_SYSMAN=1
-CTX_SIZE=32768        # ARC tier default
-```
+| Variable | Source behavior |
+|---|---|
+| `GPU_BACKEND` | Arc tier mapping sets `sycl` |
+| `N_GPU_LAYERS` | Tier and overlay default to `99`; actual offload needs runtime verification |
+| `VIDEO_GID`, `RENDER_GID` | Installer reads host group IDs; verify them against the render device |
+| `ONEAPI_DEVICE_SELECTOR` | Defaults to `level_zero:gpu`; overlay notes recommend `level_zero:0` when isolating one Intel GPU |
+| `CTX_SIZE` | Installer writes the selected context; overlay fallback is `32768` |
+| `LLAMA_BATCH_SIZE`, `LLAMA_THREADS`, `LLAMA_PARALLEL` | Overlay defaults are `2048`, `4`, `1` |
 
----
+Both overlays set `ZES_ENABLE_SYSMAN=1` directly. They deliberately omit
+`SYCL_CACHE_PERSISTENT` and record a persistent-cache failure in the pinned
+runtime; do not present cache tuning as a validated speedup.
 
-## Known Limitations vs NVIDIA / AMD
+## Known Limitations
 
-| Feature | NVIDIA (CUDA) | AMD (Vulkan; ROCm optional) | Intel Arc (SYCL) |
-|---------|--------------|-----------|-----------------|
-| Installer maturity | Tier B | Tier A | **Tier C (experimental)** |
-| llama.cpp backend | CUDA (native) | Vulkan (default) or HIP/ROCm | SYCL (via oneAPI) |
-| SYCL kernel cache | — | — | JIT compile on every container start (~30 s). ODS does not set `SYCL_CACHE_PERSISTENT`: with the oneAPI 2025.3 runtime in the b9014 image it crashes llama-server. |
-| Multi-GPU | ✅ (native) | ✅ (layer split) | ❌ Not supported. SYCL backend targets a single Arc GPU. |
-| ComfyUI (image gen) | ✅ CUDA overlay | ✅ ROCm overlay | ⚠️ No dedicated overlay. ComfyUI will use CPU fallback. |
-| Whisper STT | ✅ CUDA overlay | ✅ ROCm overlay | ⚠️ Runs on CPU (no Arc-accelerated Whisper image). |
-| Flash attention | ✅ | ✅ | ❌ llama.cpp SYCL does not yet implement Flash Attention. |
-| FP16 compute | ✅ Full | ✅ Full | ✅ Enabled (`GGML_SYCL_F16=ON`) — Arc FP16 throughput is competitive at this model size. |
-| Docker image size | ~6 GB | ~0.2 GB compressed (Vulkan); ~7 GB (ROCm) | **~15 GB** (oneAPI Base Toolkit is large). |
-| First-run build time | Pull only | Pull only | **~10–20 min** (compiles llama.cpp from source). |
-| Windows support | ✅ WSL2 | ✅ WSL2 | ⚠️ Experimental. Arc drivers for WSL2 are less mature than NVIDIA's. |
-
----
-
-## Performance Expectations
-
-Performance figures below are measured with Qwen3 models at Q4\_K\_M quantisation,
-`--n-gpu-layers 99` (all layers on GPU), `--ctx-size 16384`.
-
-| GPU | Model | Prompt tok/s | Generate tok/s | Notes |
-|-----|-------|------------|----------------|-------|
-| Arc A770 (16 GB) | Qwen3.5 9B Q4\_K\_M | ~120 | ~35 | Comfortable fit; KV cache well within VRAM |
-| Arc A750 (8 GB) | Qwen3.5 4B Q4\_K\_M | ~90 | ~20 | Model fits; limit `CTX_SIZE` to ≤ 16384 |
-| Arc A380 (6 GB) | Qwen3.5 4B Q4\_K\_M | ~70 | ~15 | Tight. Set `CTX_SIZE=8192` for safety |
-
-### Comparison to equivalent NVIDIA tiers
-
-| Intel Arc | Comparable NVIDIA | VRAM | Generate tok/s delta |
-|-----------|------------------|------|---------------------|
-| A770 (ARC) | RTX 3060 12 GB (T1) | 16 vs 12 GB | Arc ~+5 tok/s on 8B (more VRAM headroom) |
-| A750 (ARC\_LITE) | RTX 3060 12 GB (T1) | 8 vs 12 GB | Arc ~-10 tok/s (less VRAM, smaller model) |
-
-> Intel Arc SYCL throughput is broadly similar to an equivalent NVIDIA card at
-> the same VRAM tier. Arc's primary advantage is **value** (A770 16 GB retails
-> at ~$250–300) rather than raw throughput.
-
----
+- Arc runtime and model compatibility still require target-hardware validation.
+  The local image uses oneAPI `2025.0.0-0-devel-ubuntu22.04` and llama.cpp `b9014`
+  by default; no successful build or installed journey is established by this guide.
+- There is no Arc-specific ComfyUI or Whisper GPU overlay in this checkout.
+- Multi-GPU behavior, flash attention, image size, build time and throughput are
+  not qualified here. The removed performance tables had no linked measurement
+  receipt and must not be used for sizing or hardware purchases.
+- This Linux container path does not establish Intel GPU passthrough under
+  Windows/WSL2. Follow [Windows Quickstart](WINDOWS-QUICKSTART.md) and its supported
+  runtime paths rather than treating Linux `/dev/dri` instructions as Windows acceptance.
 
 ## Troubleshooting
 
-### `llama-server` exits immediately with SYCL error
+For device enumeration or permission errors, compare the host render nodes,
+Level Zero diagnostics, container device mappings and group IDs. Use the full
+resolved Compose stack when inspecting logs or recreating services. A
+`ZE_RESULT_ERROR_DEVICE_LOST` message alone does not identify the cause.
 
-```
-SYCL error: code 6, ZE_RESULT_ERROR_DEVICE_LOST
-```
+For multiple Intel GPUs, check which device the selector exposes before changing
+`ONEAPI_DEVICE_SELECTOR`. After changing environment settings, recreate the
+service; a container restart alone does not apply a changed environment.
 
-**Cause:** Level Zero cannot enumerate a GPU device.
-**Fix:**
-```bash
-# Verify host driver
-clinfo | grep "Device Name"
-# If empty:
-sudo apt install intel-level-zero-gpu level-zero
-# Then restart the container
-docker compose restart llama-server
-```
-
----
-
-### Slow first inference after container start
-
-**Cause:** SYCL kernel JIT compilation on first call (~20–60 s).
-**Expected:** every container start pays this. Do not set
-`SYCL_CACHE_PERSISTENT=1` to avoid it: with the oneAPI 2025.3 runtime in the
-llama.cpp b9014 image, the persistent kernel cache crashes llama-server
-(ggml-org/llama.cpp#21474, #22095; intel/llvm#22853). ODS no longer passes
-it to the container, and earlier installs that have it in `.env` are unaffected.
-
----
-
-### llama-server crashes at start on a host with two or more Intel GPUs
-
-**Cause:** the oneAPI runtime in the b9014 image can crash when
-`ONEAPI_DEVICE_SELECTOR=level_zero:gpu` exposes more than one Level Zero GPU
-(ggml-org/llama.cpp#21747; fixed upstream after b9014 by #22968).
-**Fix:** set `ONEAPI_DEVICE_SELECTOR=level_zero:0` in `.env` (the index of the
-GPU to use) and recreate llama-server. The installer keeps this value on reruns.
-
----
-
-### `/dev/dri` not found inside container
-
-```
-Error opening /dev/dri/renderD128: Permission denied
-```
-
-**Cause:** User not in `render` group, or Docker socket not passed through.
-**Fix:**
-```bash
-sudo usermod -aG render $USER
-# Re-login, then:
-docker compose -f docker-compose.base.yml -f docker-compose.arc.yml up -d
-```
-
----
-
-### Container fails to start on WSL2
-
-Intel Arc drivers on WSL2 are less mature than NVIDIA's. If the Arc GPU is not
-visible inside WSL2:
-
-1. Update Windows to the latest version (22H2+).
-2. Install the latest Intel Graphics driver from [intel.com/arc-drivers](https://www.intel.com/content/www/us/en/products/docs/discrete-gpus/arc/software.html).
-3. Verify the GPU is visible: `wsl -- ls /dev/dri`
-4. If still missing, fall back to CPU mode: `./install.sh --tier 1` (runs inference on CPU, no GPU passthrough).
-
----
-
-### `intel_gpu_top` shows 0% GPU engine utilisation during inference
-
-This is a known display quirk when the compute engine is used heavily — `intel_gpu_top`
-sometimes under-reports Arc engine utilisation in older versions of `intel-gpu-tools`.
-Verify the model is actually running on GPU by checking VRAM:
-```bash
-# Should show non-zero VRAM used
-sudo intel_gpu_top -l 1 | grep -i mem
-```
-
----
+For a missing local image, inspect the build gap described above before retrying
+the installer. For model-load failure, check the exact GGUF architecture and
+pinned SYCL binary before changing context or claiming CPU fallback.
 
 ## Related Docs
 
-- [SUPPORT-MATRIX.md](SUPPORT-MATRIX.md) — platform support tiers
-- [HARDWARE-GUIDE.md](HARDWARE-GUIDE.md) — GPU buying guide and tier overview
-- [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — general installer troubleshooting
-- [`docker-compose.arc.yml`](../docker-compose.arc.yml) — Intel Arc compose overlay
-- [`images/llama-sycl/Dockerfile`](../images/llama-sycl/Dockerfile) — SYCL build image
+- [Support Matrix](SUPPORT-MATRIX.md) — platform status and validation limits
+- [Hardware Guide](setup/HARDWARE-GUIDE.md) — memory classes and model fit
+- [Troubleshooting](TROUBLESHOOTING.md) — general installer diagnostics
+- [llama-server](../extensions/services/llama-server/README.md) — runtime tuning and evidence
+- [SYCL Dockerfile](../images/llama-sycl/Dockerfile) — exact source-build contract

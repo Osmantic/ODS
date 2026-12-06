@@ -57,7 +57,7 @@ needs the original activation/rollback error from
 the actual inference identity/context and the configuration evidence. Review
 and sanitize logs before sharing; do not publish `.env` or private receipts.
 
-See [model transaction recovery](PORTAL-MODEL-TRANSITIONS.md). The guarded
+See [model transaction recovery](portal/PORTAL-MODEL-TRANSITIONS.md). The guarded
 release option applies only to a transaction proven to have changed nothing;
 `target: null` alone does not establish eligibility for that option.
 

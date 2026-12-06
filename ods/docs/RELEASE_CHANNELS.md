@@ -6,11 +6,11 @@ ecosystems move quickly. Treat each ref intentionally.
 ## ODS V3
 
 ODS V3 is no longer designated a pre-release.
-The latest published source release is `v3.0.0`,
+The historical source release documented here is `v3.0.0`,
 originally published on GitHub as **ODS V3 Pre-Release**.
 It pins commit `bec0c42e7c9885a5aecd419a166a6a81e0d37236` on September 24, 2026.
 `v3.0.0` is a lightweight, unsigned Git tag. Since October 3, 2026 a repository
-ruleset blocks moving or deleting `v*` tags. As of November 29, 2026, GitHub
+ruleset blocks moving or deleting `v*` tags. As of December 6, 2026, GitHub
 reports this release as immutable, but it has no signed-source assets and
 remains ineligible for the verified installer preview.
 
@@ -21,7 +21,7 @@ to reproduce the historical snapshot, not to deploy.
 
 Source publication and the GitHub Latest label do not certify user journeys
 or operational recovery. The designation change adds no fleet qualification
-evidence. See [V3 release notes](RELEASE_NOTES_3.0.0.md)
+evidence. See [V3 release notes](history/records/RELEASE_NOTES_3.0.0.md)
 for the acceptance boundaries.
 
 This presentation change preserves the existing tag, numeric product versions,
@@ -32,6 +32,26 @@ The manifest's `release.stable_version` records the published non-prerelease
 version used by documentation checks; it does not select a maintenance branch
 or prove fleet acceptance. `release.channel` remains `development` to describe
 the moving `main` install source.
+
+## README version and install-source labels
+
+The README shows the source version from [manifest.json](../manifest.json) and
+its development install source. The version identifies the code; it does not
+advertise a qualified stable release. The historical `release-v3.0.0` badge is
+omitted because that tag remains affected by the advisory above.
+
+| Signal | Documented state | Interpretation |
+|---|---|---|
+| Manifest version | `3.0.0`, channel `development` | Current source version; `stable_version` is update/discovery metadata |
+| Default install source | Moving, unsigned `main` | Includes subsequent fixes; pin an audited commit for reproducibility |
+| Historical tag | `v3.0.0`, lightweight and unsigned | Reproduce historical source only; do not deploy |
+| GitHub release immutability | Rechecked as enabled on 2026-12-06 | Protects the published artifact set; does not repair its source or supply missing signatures |
+| Verified installer eligibility | No qualified release documented in this checkout | Required signed tag, attested source assets and candidate validation are absent as a qualified set |
+
+A qualified release badge requires the exact signed release and its evidence
+under [Signed Source Releases](releases/SIGNED_SOURCE_RELEASES.md) and
+[Release Validation](releases/RELEASE_VALIDATION.md). Editing a badge or relabeling the
+historical tag cannot satisfy those requirements.
 
 ## Channels
 
@@ -78,7 +98,7 @@ updates.
 1. Choose a tagged release or audited commit.
 2. Record it in `DOWNSTREAM.md`.
 3. Apply your local extensions, model catalog changes, branding, or docs.
-4. Run the validation subset from [HIGH_RISK_CHANGE_MAP.md](HIGH_RISK_CHANGE_MAP.md).
+4. Run the validation subset from [HIGH_RISK_CHANGE_MAP.md](development/HIGH_RISK_CHANGE_MAP.md).
 5. Update only on an explicit cadence you control.
 
 ## Fork-And-Mirror
@@ -92,7 +112,7 @@ operational substrate.
 4. Re-run downstream validation after each upstream merge.
 5. Keep release receipts with both upstream and downstream refs.
 
-See [OFFLINE_AND_MIRRORING.md](OFFLINE_AND_MIRRORING.md) for artifact details.
+See [OFFLINE_AND_MIRRORING.md](operations/OFFLINE_AND_MIRRORING.md) for artifact details.
 
 ## Validation Receipts
 
@@ -110,6 +130,6 @@ Skipped or deferred surfaces:
 Known local patches:
 ```
 
-Use [RELEASE_VALIDATION.md](RELEASE_VALIDATION.md) to understand upstream User
-Green gates and [VALIDATION_REPRODUCIBILITY.md](VALIDATION_REPRODUCIBILITY.md)
+Use [RELEASE_VALIDATION.md](releases/RELEASE_VALIDATION.md) to understand upstream User
+Green gates and [VALIDATION_REPRODUCIBILITY.md](releases/VALIDATION_REPRODUCIBILITY.md)
 to reproduce the relevant layers in your own environment.

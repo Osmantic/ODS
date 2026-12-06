@@ -77,7 +77,9 @@ password, which is changed inside n8n.
 
 ### Default: Localhost Only
 
-All services bind to `127.0.0.1` — accessible only from the local machine.
+Default application ports use loopback bindings. Host-agent reachability and
+explicitly enabled network services have separate bindings; see
+[Host Agent Network Binding](#host-agent-network-binding).
 
 ### Quick LAN Access
 
@@ -205,8 +207,9 @@ The host agent (`bin/ods-host-agent.py`) has its own bind address, separate from
 
 | Platform | Default | Behavior |
 |----------|---------|----------|
-| macOS | `127.0.0.1` | Docker Desktop routes container traffic via loopback — loopback is sufficient |
-| Windows (native installer) | `0.0.0.0` | The installer writes it on a new install and keeps a value already set in `.env`, so the dashboard-api container can reach the agent through Docker Desktop's host gateway (`host.docker.internal`). Every `/v1/*` request still needs the bearer key (`ODS_AGENT_KEY`). |
+| macOS | Provider-dependent | Docker Desktop uses the host gateway; supported alternate providers can require a managed private address. Preserve the installer-generated `ODS_AGENT_BIND` / `ODS_AGENT_HOST` pair. |
+| Windows through Ubuntu/WSL2 | Managed private WSL address where required | The current bootstrap prepares Docker Desktop NAT reachability; a full `ods start` refreshes automatically managed addresses. Explicit overrides are preserved. |
+| Windows (legacy native installer) | `0.0.0.0` | The installer writes it on a new install and keeps a value already set in `.env`, so the dashboard-api container can reach the agent through Docker Desktop's host gateway (`host.docker.internal`). Every `/v1/*` request still needs the bearer key (`ODS_AGENT_KEY`). |
 | Linux | auto-detected | Detects the `ods-network` gateway IP (e.g. `172.18.0.1`) so containers can reach the agent; LAN devices cannot. Falls back to the default Docker bridge gateway (e.g. `172.17.0.1`) for partial/older installs, then `127.0.0.1` if detection fails. |
 
 To override the default, set `ODS_AGENT_BIND` in `.env`:
@@ -252,12 +255,16 @@ server {
     
     location / {
         limit_req zone=ai burst=5;
-        proxy_pass http://127.0.0.1:8080;
+        proxy_pass http://127.0.0.1:3000;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
     }
 }
 ```
+
+These examples front optional Open WebUI, not a raw inference engine or the
+owner dashboard API. They do not establish multi-tenant isolation. See
+[application sharing limits](docs/MULTI-USER-SETUP.md).
 
 **Consider VPN** (Tailscale, WireGuard) instead of public exposure.
 
@@ -455,7 +462,7 @@ cd ~ && rm -rf ~/ods-update
 
 Do not use `--force` or uninstall/reinstall to update. Those paths remove
 `data/` (chat history, workflows, accounts). In-place upgrades between versions
-are not yet release-qualified; see [Source updates](docs/SOURCE-UPDATES.md).
+are not yet release-qualified; see [Source updates](docs/operations/SOURCE-UPDATES.md).
 Watch the [security advisories](https://github.com/Osmantic/ODS/security/advisories)
 and [CHANGELOG](CHANGELOG.md) for fixes that need this step.
 

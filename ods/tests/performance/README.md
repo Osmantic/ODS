@@ -2,7 +2,7 @@
 
 Saved evidence redacts the authentication environment-variable selector as well as its value. Keep your private execution manifest to repeat authenticated requests; the public evidence manifest alone does not reconstruct authentication.
 
-This is the measurement foundation for the [fleet performance study](../../docs/fleet-performance-study.md). The engine probe targets one already-running OpenAI-compatible engine or gateway. The separate Portal adapter below submits real Pixel tasks. Neither installs or tunes engines, certifies UI behavior, or establishes sustainable capacity.
+This is the measurement foundation for the [fleet performance study](../../docs/history/plans/fleet-performance-study.md). The engine probe targets one already-running OpenAI-compatible engine or gateway. The separate Portal adapter below submits real Pixel tasks. Neither installs or tunes engines, certifies UI behavior, or establishes sustainable capacity.
 
 Python 3.10+ and the standard library are sufficient. Copy `pilot.example.json` outside the repository, set the verified endpoint/model and provenance, then run from `ods/`:
 
