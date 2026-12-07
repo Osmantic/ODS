@@ -123,13 +123,15 @@ Check ((Get-ODSPortalDistroDrive 'Ubuntu-24.04') -ceq '') 'an ambiguous registra
 # Docker inside the distro: a bounded wait that stops at the first answer
 # or at the deadline, never beyond it.
 $script:answers = [Collections.Generic.Queue[int]]::new()
-function Invoke-ODSPortalWsl([string[]]$Arguments) { return [pscustomobject]@{ Code = $script:answers.Dequeue(); Output = ''; Error = '' } }
+$realWslProbe = ${function:Invoke-ODSPortalWslProbe}
+function Invoke-ODSPortalWslProbe([string[]]$Arguments) { return [pscustomobject]@{ Code = $script:answers.Dequeue(); Output = ''; Error = '' } }
 function Start-Sleep([int]$Seconds) { $script:slept += $Seconds }
 $script:slept = 0; $script:answers.Enqueue(1); $script:answers.Enqueue(1); $script:answers.Enqueue(0)
 Check ((Wait-ODSPortalDistroDocker 'Ubuntu-24.04' 600) -and $script:slept -eq 10) 'waits until docker answers inside the distro'
 $script:answers.Clear(); $script:slept = 0; $script:answers.Enqueue(1)
 Check (-not (Wait-ODSPortalDistroDocker 'Ubuntu-24.04' 0) -and $script:slept -eq 0) 'a zero-second wait checks once and gives up'
 Remove-Item Function:\Start-Sleep
+${function:Invoke-ODSPortalWslProbe} = $realWslProbe
 
 # Direct --exec does not load a login shell's sbin PATH. Exercise the real
 # account helper with transports that cannot resolve either bare admin command.
@@ -342,5 +344,53 @@ if ($IsLinux) {
     # The final nonzero native exit above is test data, not this suite's result.
     $global:LASTEXITCODE = 0
 }
+
+# A Docker that accepts and never answers (#8493): every probe stops at its
+# time limit, so the waits reach their deadline. Real processes, no Docker.
+$probeDir = Join-Path ([IO.Path]::GetTempPath()) ('ods-docker-probe-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $probeDir
+$onWindows = [IO.Path]::DirectorySeparatorChar -eq '\'
+function New-FakeDocker([string]$Name, [string]$WindowsBody, [string]$UnixBody) {
+    if ($onWindows) {
+        $path = Join-Path $probeDir "$Name.cmd"
+        [IO.File]::WriteAllText($path, "@echo off`r`n$WindowsBody`r`n")
+    } else {
+        $path = Join-Path $probeDir $Name
+        [IO.File]::WriteAllText($path, "#!/bin/sh`n$UnixBody`n")
+        & chmod +x $path
+    }
+    return $path
+}
+$hung = New-FakeDocker 'hung' 'ping -n 120 127.0.0.1 >nul' 'sleep 120'
+$stopped = New-FakeDocker 'stopped' "echo error during connect 1>&2`r`nexit /b 1" "echo 'error during connect' >&2`nexit 1"
+$ready = New-FakeDocker 'ready' 'echo 29.1.0' 'echo 29.1.0'
+$env:ODS_DOCKER_PROBE_TIMEOUT_SECONDS = '2'
+Check ((Get-ODSPortalDockerProbeSeconds) -eq 2) 'ODS_DOCKER_PROBE_TIMEOUT_SECONDS sets the probe time limit'
+$timer = [Diagnostics.Stopwatch]::StartNew()
+$result = Invoke-ODSPortalDockerCli $hung @('version', '--format', '{{.Server.Version}}')
+Check ($result.Code -eq 124 -and $result.Output -match 'did not answer within 2 seconds' -and $timer.Elapsed.TotalSeconds -lt 30) 'a Docker CLI that never answers is stopped at the time limit'
+Check (-not (Test-ODSPortalDockerEngine ([pscustomobject]@{ Cli = $hung }))) 'an engine that never answers is not ready'
+$result = Invoke-ODSPortalDockerCli $stopped @('version')
+Check ($result.Code -eq 1 -and $result.Output -match 'error during connect') 'a stopped engine keeps its exit code and error'
+$result = Invoke-ODSPortalDockerCli $ready @('version')
+Check ($result.Code -eq 0 -and $result.Output -eq '29.1.0' -and (Test-ODSPortalDockerEngine ([pscustomobject]@{ Cli = $ready }))) 'a running engine is ready'
+function Start-Sleep([int]$Seconds) { }
+$script:ODSPortalDockerWaitSeconds = 1
+$timer.Restart(); $failure = ''
+try { Wait-ODSPortalDockerEngine ([pscustomobject]@{ Cli = $hung }) } catch { $failure = $_.Exception.Message }
+Check ($failure -match 'still not ready' -and $timer.Elapsed.TotalSeconds -lt 30) 'the engine wait reaches its deadline when Docker never answers'
+& {
+    # wsl.exe that never returns from docker inside the distro.
+    function Get-Command { return [pscustomobject]@{ Source = $hung } }
+    $timer.Restart()
+    $probe = Invoke-ODSPortalWslProbe -Arguments @('--distribution', 'Ubuntu-24.04', '--exec', 'docker', 'info')
+    Check ($probe.Code -eq 124 -and $probe.Error -match 'did not answer' -and $timer.Elapsed.TotalSeconds -lt 30) 'a docker probe inside the distro is stopped at the time limit'
+    $timer.Restart()
+    Check (-not (Wait-ODSPortalDistroDocker 'Ubuntu-24.04' 1) -and $timer.Elapsed.TotalSeconds -lt 30) 'the distro wait reaches its deadline when Docker never answers'
+}
+Remove-Item Function:\Start-Sleep
+$script:ODSPortalDockerWaitSeconds = 600
+Remove-Item Env:ODS_DOCKER_PROBE_TIMEOUT_SECONDS
+Remove-Item -LiteralPath $probeDir -Recurse -Force
 
 Write-Host "Passed $script:checks Windows Portal prerequisite contracts."
