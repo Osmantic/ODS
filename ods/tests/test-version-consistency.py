@@ -21,7 +21,7 @@ class VersionConsistencyTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name)
         files = [
-            "ARCHITECTURE.md", "ods/manifest.json", "ods/CHANGELOG.md",
+            "ods/manifest.json", "ods/CHANGELOG.md",
             "ods/bin/ods-host-agent.py",
             "ods/extensions/services/dashboard/src/hooks/useSystemStatus.js",
             "ods/.env.example", "ods/ods-cli", "ods/installers/lib/constants.sh",

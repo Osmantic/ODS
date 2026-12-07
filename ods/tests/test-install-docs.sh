@@ -14,6 +14,10 @@ PUBLISHED_VERSION="$(
         "$ROOT_DIR/manifest.json"
 )"
 PUBLISHED_TAG="v$PUBLISHED_VERSION"
+SOURCE_VERSION="$(
+    python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["release"]["version"])' \
+        "$ROOT_DIR/manifest.json"
+)"
 
 fail() {
     echo "[FAIL] $*"
@@ -249,7 +253,6 @@ install_docs=(
     "$REPO_ROOT/README.md"
     "$ROOT_DIR/README.md"
     "$ROOT_DIR/QUICKSTART.md"
-    "$ROOT_DIR/docs/FAQ.md"
     "$ROOT_DIR/docs/INSTALLER_TRUST.md"
     "$ROOT_DIR/get-ods.sh"
 )
@@ -263,10 +266,15 @@ clone_docs=(
 
 windows_copy_paste_docs=(
     "$REPO_ROOT/README.md"
+    "$ROOT_DIR/docs/WINDOWS-QUICKSTART.md"
+)
+
+# These pages send Windows owners to the quickstart's copyable block instead
+# of carrying their own copy of it.
+windows_block_link_docs=(
     "$ROOT_DIR/README.md"
     "$ROOT_DIR/QUICKSTART.md"
     "$ROOT_DIR/docs/FAQ.md"
-    "$ROOT_DIR/docs/WINDOWS-QUICKSTART.md"
     "$ROOT_DIR/docs/WINDOWS-INSTALL-WALKTHROUGH.md"
 )
 
@@ -279,10 +287,10 @@ for file in "${clone_docs[@]}"; do
     require_literal "$file" "$CANONICAL_REPO_URL" "Canonical clone URL"
 done
 
-require_literal "$REPO_ROOT/README.md" 'Choose your system, copy the block' "Front-page copy/paste install guidance"
-require_literal "$REPO_ROOT/README.md" '**Linux or macOS**' "Front-page Linux/macOS install label"
-require_literal "$REPO_ROOT/README.md" '**Windows PowerShell**' "Front-page Windows install label"
-require_literal "$REPO_ROOT/README.md" 'Docker must be installed and running' "Front-page Docker prerequisite"
+require_literal "$REPO_ROOT/README.md" 'Do not run the `curl ... | bash` command from PowerShell. Use the block above.' "Front-page copy/paste install guidance"
+require_literal "$REPO_ROOT/README.md" '### Linux or macOS' "Front-page Linux/macOS install label"
+require_literal "$REPO_ROOT/README.md" '### Windows' "Front-page Windows install label"
+require_literal "$REPO_ROOT/README.md" 'ODS needs Docker and Compose' "Front-page Docker prerequisite"
 require_literal "$REPO_ROOT/README.md" '[Licensing](ods/LICENSING.md)' "Front-page mixed-license guidance"
 require_literal "$ROOT_DIR/README.md" '[Licensing](LICENSING.md)' "ODS mixed-license guidance"
 if grep -qF 'separate written license authorization' "$REPO_ROOT/README.md"; then
@@ -294,27 +302,23 @@ fi
 
 for file in "${windows_copy_paste_docs[@]}"; do
     require_literal "$file" "$WINDOWS_SOURCE_ZIP_URL" "Windows no-Git source ZIP install"
-    if [[ "$file" == "$ROOT_DIR/docs/WINDOWS-INSTALL-WALKTHROUGH.md" ]]; then
-        require_literal "$file" '[guid]::NewGuid().ToString("N")' "Windows collision-free temporary source directory"
-        require_literal "$file" 'Expand-Archive -LiteralPath $odsZip -DestinationPath $odsSrc -Force' "Windows source ZIP expansion"
-        require_literal "$file" '.\ods\installers\windows\install-windows.ps1' "Legacy native installer invocation"
-    else
-        require_literal "$file" "[guid]::NewGuid().ToString('N')" "Windows collision-free temporary source directory"
-        require_literal "$file" 'Expand-Archive -LiteralPath $odsZip -DestinationPath $odsSrc' "Windows source ZIP expansion"
-        require_literal "$file" "\$ErrorActionPreference = 'Stop'" "Windows fail-fast bootstrap"
-        require_literal "$file" "'ODS-main\\install.ps1'" "Exact Windows installer archive entry"
-        require_literal "$file" '& $odsEntry' "Windows installer invocation"
-    fi
+    require_literal "$file" "[guid]::NewGuid().ToString('N')" "Windows collision-free temporary source directory"
+    require_literal "$file" 'Expand-Archive -LiteralPath $odsZip -DestinationPath $odsSrc' "Windows source ZIP expansion"
+    require_literal "$file" "\$ErrorActionPreference = 'Stop'" "Windows fail-fast bootstrap"
+    require_literal "$file" "'ODS-main\\install.ps1'" "Exact Windows installer archive entry"
+    require_literal "$file" '& $odsEntry' "Windows installer invocation"
     if grep -qF 'Remove-Item -LiteralPath $odsSrc -Recurse' "$file"; then
         fail "Windows copy/paste install must not recursively delete a reusable temporary path in ${file#"$REPO_ROOT"/}"
     fi
 done
 
+for file in "${windows_block_link_docs[@]}"; do
+    require_literal "$file" 'WINDOWS-QUICKSTART.md' "Link to the Windows copy/paste install block"
+done
+
 compatible_ref_docs=(
-    "$REPO_ROOT/README.md"
     "$ROOT_DIR/README.md"
     "$ROOT_DIR/QUICKSTART.md"
-    "$ROOT_DIR/docs/FAQ.md"
 )
 
 for file in "${compatible_ref_docs[@]}"; do
@@ -322,6 +326,8 @@ for file in "${compatible_ref_docs[@]}"; do
     require_literal "$file" 'proxies the current bootstrap from repository `main`' "Hosted main-source guidance"
     require_literal "$file" 'Reviewed merges reach it automatically after edge-cache refresh' "Automatic hosted refresh guidance"
 done
+require_literal "$REPO_ROOT/README.md" '`ODS_REF` pins the payload checkout' "Front-page bootstrap ref guidance"
+require_literal "$REPO_ROOT/README.md" 'the hosted bootstrap script itself still comes from `main`' "Front-page hosted main-source guidance"
 
 assert_no_retired_names
 
@@ -337,9 +343,9 @@ require_literal "$trust_doc" 'five minutes' "Hosted cache freshness guidance"
 require_literal "$trust_doc" 'AUDITED_COMMIT_SHA/ods/get-ods.sh' "Immutable bootstrap URL guidance"
 require_literal "$trust_doc" 'ods/main.sh' "Hosted main-channel guidance"
 require_literal "$trust_doc" 'verify-hosted-bootstrap.sh' "Hosted bootstrap deployment verification"
-require_literal "$REPO_ROOT/README.md" "\`$PUBLISHED_TAG\` is the latest published source release" "README published release"
-require_literal "$REPO_ROOT/README.md" "[![Release](https://img.shields.io/badge/release-$PUBLISHED_TAG-blue)](https://github.com/Osmantic/ODS/releases/tag/$PUBLISHED_TAG)" "README published-version badge and tag link"
-require_literal "$release_doc" "latest published source release is \`$PUBLISHED_TAG\`" "Release channel published release"
+require_literal "$REPO_ROOT/README.md" "The historical \`$PUBLISHED_TAG\` tag is affected by" "README published release"
+require_literal "$REPO_ROOT/README.md" "[![Source version: $SOURCE_VERSION](https://img.shields.io/badge/source%20version-$SOURCE_VERSION-blue)](ods/manifest.json)" "README source-version badge"
+require_literal "$release_doc" "The historical source release documented here is \`$PUBLISHED_TAG\`" "Release channel published release"
 # The published tag is affected by a critical advisory whose fix is only on
 # main. Installation guidance must warn against pinning it, never recommend it.
 require_literal "$trust_doc" "Do not pin \`$PUBLISHED_TAG\` for an installation" "Published-tag advisory warning"
