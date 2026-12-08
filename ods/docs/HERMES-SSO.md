@@ -23,23 +23,9 @@ When owner-card gating is explicitly enabled:
 
 ## Historical original SSO design (before Hermes 0.21.5)
 
-After reading [upstream's web_server.py at our pinned SHA](https://github.com/NousResearch/hermes-agent/blob/dd0923bb89ed2dd56f82cb63656a1323f6f42e6f/hermes_cli/web_server.py), Hermes's auth is **per-PROCESS, not per-user**. The session token is `secrets.token_urlsafe(32)` generated at server start and baked into the SPA HTML — no env-var to pre-seed, no login flow, no user concept.
-
-Hermes **does** support per-user isolation via [profiles](https://github.com/NousResearch/hermes-agent/blob/dd0923bb89ed2dd56f82cb63656a1323f6f42e6f/hermes_cli/profiles.py) (separate `HERMES_HOME/profiles/<name>/`), but a profile is bound at process launch — one Hermes process = one profile. There's no in-process profile switching.
-
-This extension does NOT try to give you real multi-user. It gives you:
-
-| Property | Achieved? |
-|---|---|
-| Magic-link-authed gateway | ✅ |
-| Anyone with a valid owner card can reach ODS Talk | ✅ |
-| Anyone with a valid advanced Hermes invite can reach Hermes | ✅ |
-| A chat-only guest invite reaches Talk or the Hermes gate | ❌ — it sets no `ods-session`; Open WebUI has its own sign-in |
-| Anyone without a valid invite gets bounced | ✅ |
-| Mom's memories / skills / sessions isolated from Dad's | ❌ — shared |
-| The proxy knows WHO is logged in | ❌ — only that *someone* has a valid invite |
-
-If you need per-user isolation, the path is to run **one Hermes container per user** (each with its own profile), and have the proxy route based on the redeemed user's identity. That's [Option B](#future-option-b--per-user-hermes) below — out of scope for v1.
+The [original SSO design](history/plans/HERMES-INTEGRATION.md#historical-original-sso-design-before-hermes-0215)
+is retained as a historical record. Use the current authentication and isolation
+limits in this guide when enabling the proxy.
 
 ## Enable optional owner-card gating
 
@@ -159,15 +145,12 @@ For the ODS trust model (single home, trusted LAN, family-scale users), this giv
 
 8. **Live mic requires a secure browser origin.** ODS Talk text access works over the LAN-local HTTP flow. Spoken replies and best-effort phone-native audio uploads can work without live mic access, but browser `MediaRecorder` / `getUserMedia()` recording is only offered on secure origins.
 
-## Future: Option B — per-user Hermes
+<a id="future-option-b--per-user-hermes"></a>
 
-If/when real multi-user becomes a felt need, the path is:
+## Historical per-user proposal
 
-1. dashboard-api dynamically spawns a Hermes container per magic-link `target_username` (each with `HERMES_HOME=/opt/data/profiles/<username>`)
-2. The Hermes auth proxy gains a routing layer — reads the `ods-target-user` cookie set during redemption, maps it to the per-user container's address, forwards there.
-3. Lifecycle management: idle-timeout to stop unused containers; cold-start when a user returns.
-
-Roughly 2-3 PRs of work and meaningful resource cost (each Hermes container is ~3GB image + ~1GB idle RAM with chromium / playwright loaded). Not worth it until a family member specifically asks for "my own Hermes."
+The [per-user proposal](history/plans/HERMES-INTEGRATION.md#per-user-hermes-proposal)
+is an earlier design, not an available multi-user configuration.
 
 ## Disabling the proxy
 

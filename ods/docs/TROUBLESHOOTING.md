@@ -150,13 +150,13 @@ Use the first reported error to choose the next step:
    below to select a suitable model/context through the managed controls.
 3. **GPU unavailable:** run `ods doctor` and use the reported driver/device
    error. `nvidia-smi` is a driver check for NVIDIA hosts, not for AMD, Intel or
-   Apple GPUs. See [Hardware Sizing](HARDWARE-GUIDE.md) for supported hardware.
+   Apple GPUs. See [Hardware Sizing](setup/HARDWARE-GUIDE.md) for supported hardware.
 
 If Portal reports an interrupted model switch, use **Recover model switch** or,
 from the Linux/WSL Bash CLI, `ods model recover`. Recovery reconciles the existing switch;
 it does not download or choose another model. If it refuses, keep the saved
 state and follow its reported repair guidance. See
-[Interrupted switches](PORTAL-MODEL-TRANSITIONS.md#interrupted-switches) before
+[Interrupted switches](portal/PORTAL-MODEL-TRANSITIONS.md#interrupted-switches) before
 attempting another activation; do not delete transaction journals to unlock it.
 
 ### Open WebUI Shows "No Models Available"
@@ -183,12 +183,12 @@ connection settings. See the [Open WebUI service guide](../extensions/services/o
 
 2. Change port in `.env`:
    ```bash
-   WEBUI_PORT=3001
+   WEBUI_PORT=3100  # Example only: verify this port is free; 3001 is the dashboard
    ```
 
 3. Restart:
    ```bash
-   docker compose down && docker compose up -d
+   ods restart
    ```
 
 ---
@@ -197,8 +197,7 @@ connection settings. See the [Open WebUI service guide](../extensions/services/o
 
 ### CUDA Out of Memory
 
-Identify the failing service in its logs first. ODS's local LLM runs on
-llama.cpp; a `torch.cuda.OutOfMemoryError` from an image or speech extension
+Identify the failing service in its logs first. ODS's managed local LLM can use llama.cpp or eligible NVIDIA vLLM; a `torch.cuda.OutOfMemoryError` from an image or speech extension
 needs that extension's own memory settings. On an NVIDIA host, `nvidia-smi`
 shows which processes use VRAM. On other backends, use their platform diagnostics.
 
@@ -228,21 +227,22 @@ that owns the model rather than editing this installation's local model fields.
 
 **Possible causes:**
 
-1. **First request (cold start):** Wait 30-60 seconds for model warm-up
-2. **Swapping to disk:** Check `free -h` — if swap is heavily used, reduce context
-3. **Network issue:** Verify GPU is being used: `watch nvidia-smi`
+1. **Loading or warm-up:** Read actual runtime progress; no fixed delay is guaranteed.
+2. **Memory pressure:** Check the selected model/context and competing workloads.
+3. **Backend or remote route:** Verify actual device use or provider latency;
+   NVIDIA diagnostics apply only to NVIDIA hardware.
 
 ### Whisper Not Transcribing
 
 **Check:**
 ```bash
-docker compose logs whisper
+ods logs whisper
 ```
 
 **Common fixes:**
 1. Whisper may need to download model on first use — wait
-2. Check that Whisper is running: `docker compose ps whisper`
-3. Check GPU memory — Whisper needs ~3GB for medium model
+2. Check that Whisper is running: `ods status`
+3. Check the selected Whisper model/backend and available memory; requirements vary.
 
 ---
 
@@ -252,23 +252,13 @@ docker compose logs whisper
 
 **By default, services bind to localhost only.**
 
-To allow remote access:
-
-1. **Warning:** Only do this on trusted networks!
-
-2. Edit the compose file for your platform:
-   - NVIDIA: `docker-compose.base.yml` + `docker-compose.nvidia.yml`
-   - AMD Strix Halo: `docker-compose.base.yml` + `docker-compose.amd.yml`
-   Then change ports, for example:
-   ```yaml
-   ports:
-     - "0.0.0.0:3000:8080"  # Was "3000:8080"
-   ```
-
-3. Configure firewall:
-   ```bash
-   sudo ufw allow 3000
-   ```
+Use the installer/network setting that controls `BIND_ADDRESS` and the supported
+ODS lifecycle. Open WebUI sign-in and the initial administrator password must be
+handled before exposing it. Dashboard network access uses authenticated port
+3011; backend APIs remain local. Do not bypass these checks by editing a Compose
+port mapping. See [network security](../SECURITY.md#quick-lan-access) and
+[remote access](TAILSCALE.md). Docker-published ports can bypass ordinary host
+firewall rules, so a blanket `ufw allow` is not the deployment boundary.
 
 ### Services Can't Communicate
 
@@ -285,29 +275,25 @@ docker network inspect ods-network
 
 ### Reset Everything
 
-**Warning:** This deletes all data!
-
-```bash
-cd ~/ods  # or wherever you installed
-./ods-uninstall.sh --force
-./install.sh
-```
+Uninstall is destructive and is not a model-switch recovery operation. Preserve
+needed settings/data first and use the documented
+[uninstall path](WINDOWS-QUICKSTART.md#uninstall-wsl-ods) on Windows/WSL or the
+installed `ods-uninstall.sh` on Linux/macOS. Retention flags do not preserve
+`.env` and generated configuration automatically.
 
 ### Backup Data
 
-```bash
-cd ~/ods
-tar -czvf ods-backup-$(date +%Y%m%d).tar.gz data/
-```
+Use the installed `ods backup` workflow and read its scope in
+[`ods-backup.sh`](../ods-backup.sh). A tar archive of a live `data/` directory is
+not automatically a consistent backup of every service, Docker volume, host
+runtime or credential store. Keep credentials and recovery material private.
 
 ### Restore Data
 
-```bash
-cd ~/ods
-docker compose down
-tar -xzvf ods-backup-YYYYMMDD.tar.gz
-docker compose up -d
-```
+Use the matching `ods restore` workflow and
+[`ods-restore.sh`](../ods-restore.sh). Review the archive and preservation limits,
+stop active work as required, then verify service and model readiness. Do not
+extract an arbitrary archive over a live installation as a generic repair.
 
 ---
 
@@ -333,9 +319,8 @@ If a service shows **running but health failed**, inspect logs and compose state
 
 ```bash
 cd ~/ods
-docker compose ps
-docker compose logs <service>
 ods status
+ods logs <service>
 ```
 
 ---
@@ -344,12 +329,12 @@ ods status
 
 1. **Check logs:**
    ```bash
-   docker compose logs -f
+   ods logs <service>
    ```
 
 2. **Check container status:**
    ```bash
-   docker compose ps
+   ods status
    ```
 
 3. **Check GPU:**

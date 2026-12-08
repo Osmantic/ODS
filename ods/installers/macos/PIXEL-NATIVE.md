@@ -837,7 +837,7 @@ repair/buffering wrappers. Tool normalization and output are preserved only
 with the shared `openclaw-diagnostic-stream-writes.json` repair, which the
 bundle composes when shared repairs are selected: the pinned diagnostic
 observer's proxy discards the iterator and result replacements of every
-wrapper applied outside it (see `docs/pixel/ODS-RUNTIME-REPAIRS.md`).
+wrapper applied outside it (see `docs/portal/ODS-RUNTIME-REPAIRS.md`).
 `ods-runtime-patches.json`, including original and patched hashes, is covered
 by the same content manifest. The input runtime and published bundles are not
 modified in place.

@@ -3,7 +3,7 @@
 Installable recipes and reference integrations for ODS. The generated catalog combines this library with native services, giving native definitions precedence when IDs match. A catalog entry does not by itself mean that an application has been tested or has a deployable recipe.
 
 The reviewed main promotion contains 200 generated catalog entries and 203
-audited service definitions. See [extension readiness](../../docs/EXTENSION-READINESS.md)
+audited service definitions. See [extension readiness](../../docs/releases/EXTENSION-READINESS.md)
 for the scope of that source evidence. Candidate research documents that were
 not included in this public tree are not public acceptance receipts.
 

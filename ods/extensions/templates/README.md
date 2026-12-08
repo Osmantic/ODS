@@ -73,4 +73,4 @@ Extensions are most stable when they:
 - avoid changing core service IDs or aliases
 
 For broader downstream guidance, read
-[`docs/BUILD-ON-ODS-SERVER.md`](../../docs/BUILD-ON-ODS-SERVER.md).
+[`docs/BUILD-ON-ODS-SERVER.md`](../../docs/development/BUILD-ON-ODS-SERVER.md).

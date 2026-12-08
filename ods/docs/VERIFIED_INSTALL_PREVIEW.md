@@ -16,7 +16,7 @@ eligible published artifacts and cannot be proved by local mocked responses.
 
 1. Merge the reviewed producer and security implementation with their CI green.
 2. Generate a new candidate through the signed-source workflow, following
-   [Signed Source Releases](SIGNED_SOURCE_RELEASES.md). Publishing or creating
+   [Signed Source Releases](releases/SIGNED_SOURCE_RELEASES.md). Publishing or creating
    tags still requires explicit release authorization; merging does not publish.
 3. The implementation team verifies the real tag, archives, bundle and installer
    path on isolated test installations. Record the release tag, commit, artifact

@@ -65,7 +65,7 @@ has moved beyond the original audit findings:
 | Safe env parsing | [`ods/lib/safe-env.sh`](ods/lib/safe-env.sh) and [`ods/tests/test-safe-env.sh`](ods/tests/test-safe-env.sh) replace shell `eval` ingestion for helper output and `.env` loading. |
 | Secret checks | [`ods/tests/test-secret-security.sh`](ods/tests/test-secret-security.sh) scans for hardcoded secrets, auth patterns, `.gitignore` coverage, and the token-spy SQL guard. |
 | Extension hardening | [`ods/scripts/audit-extensions.py`](ods/scripts/audit-extensions.py) rejects unsafe compose patterns for bundled and user extensions. |
-| Support bundle redaction | [`ods/docs/SUPPORT-BUNDLE.md`](ods/docs/SUPPORT-BUNDLE.md) documents redaction expectations before users share diagnostics. |
+| Support bundle redaction | [`ods/docs/SUPPORT-BUNDLE.md`](ods/docs/operations/SUPPORT-BUNDLE.md) documents redaction expectations before users share diagnostics. |
 
 ## Residual Risks To Keep Visible
 

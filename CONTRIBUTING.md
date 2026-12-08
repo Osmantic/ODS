@@ -19,15 +19,15 @@ to separately licensed components must follow the [component terms](#license).
 
 Building on ODS for a hardware appliance, lab image, vertical bundle,
 or downstream distribution? Start with
-**[ods/docs/FORKABILITY.md](ods/docs/FORKABILITY.md)** and
-**[ods/docs/BUILD-ON-ODS-SERVER.md](ods/docs/BUILD-ON-ODS-SERVER.md)**.
+**[ods/docs/FORKABILITY.md](ods/docs/development/FORKABILITY.md)** and
+**[ods/docs/BUILD-ON-ODS-SERVER.md](ods/docs/development/BUILD-ON-ODS-SERVER.md)**.
 They explain the extension points, source-of-truth files, validation commands,
 independent operation posture, and rebase-friendly patterns that keep custom
 work easy to maintain.
 
 For changes to installer, compose, lifecycle, auth, model routing, or host
 mutation surfaces, use
-**[ods/docs/HIGH_RISK_CHANGE_MAP.md](ods/docs/HIGH_RISK_CHANGE_MAP.md)**
+**[ods/docs/HIGH_RISK_CHANGE_MAP.md](ods/docs/development/HIGH_RISK_CHANGE_MAP.md)**
 to choose the right validation before opening a PR.
 
 Every PR should make its changed surface obvious. The pull request template asks
@@ -48,7 +48,7 @@ Human contributors are responsible for:
 - understanding the changed surface;
 - removing secrets, local logs, private hostnames, and raw support bundles;
 - choosing validation from
-  [ods/docs/HIGH_RISK_CHANGE_MAP.md](ods/docs/HIGH_RISK_CHANGE_MAP.md);
+  [ods/docs/HIGH_RISK_CHANGE_MAP.md](ods/docs/development/HIGH_RISK_CHANGE_MAP.md);
 - responding to review comments with project context, not tool output alone.
 
 High-risk surfaces such as installer phases, `ods-cli`, Compose generation,
