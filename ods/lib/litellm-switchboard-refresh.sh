@@ -15,9 +15,11 @@ ods_refresh_litellm_switchboard() {
     # Cloud mode never selects the switchboard (select-config.sh).
     [[ "$mode" == "cloud" ]] && return 0
     switchboard=$(grep -m1 "^ODS_MODEL_SWITCHBOARD=" "$env_file" 2>/dev/null | cut -d= -f2- | tr -d '"\047\r' || true)
+    # Bash 3.2 (macOS /bin/bash) lacks case-modifying expansions; use tr.
+    switchboard=$(printf '%s' "$switchboard" | tr '[:upper:]' '[:lower:]')
     # Only an enabled switchboard is rendered; observe/legacy installs keep
     # their direct-route configuration (render-runtime-configs.py).
-    [[ "${switchboard,,}" == "enabled" ]] || return 0
+    [[ "$switchboard" == "enabled" ]] || return 0
     renderer="$root/scripts/render-runtime-configs.py"
     if [[ ! -f "$renderer" ]]; then
         printf '%s\n' "Cannot refresh the LiteLLM switchboard: $renderer is missing." >&2
