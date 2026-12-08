@@ -442,7 +442,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   installs. ODS never uninstalls or reconfigures a Lemonade Server installed
   on your computer. Upgrades keep the model files and, on Linux and in the
   Windows Portal, the selected model and its context;
-  [AMD GPUs now run on llama.cpp](docs/MIGRATION-LEMONADE-TO-LLAMACPP.md)
+  [AMD GPUs now run on llama.cpp](docs/operations/MIGRATION-LEMONADE-TO-LLAMACPP.md)
   explains what an upgrade does and how to remove what is left.
   - Linux: the `llama-server` service runs the official
     `ghcr.io/ggml-org/llama.cpp:server-vulkan-b9014` image, pinned by digest,
@@ -693,7 +693,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   next save. `session-manager.sh` still runs on whatever timer or cron job
   you give it.
 - Lemonade Server support is removed; AMD GPUs run on llama.cpp (see Changed
-  and [AMD GPUs now run on llama.cpp](docs/MIGRATION-LEMONADE-TO-LLAMACPP.md)).
+  and [AMD GPUs now run on llama.cpp](docs/operations/MIGRATION-LEMONADE-TO-LLAMACPP.md)).
   - Linux: the locally built `ods-lemonade-server` image
     (`extensions/services/llama-server/Dockerfile.amd`,
     `lemonade-entrypoint.sh`), the external-Lemonade overlay
@@ -1010,7 +1010,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [3.0.0] - 2026-09-24
 
 ODS V3 was published as `v3.0.0` on September 24, 2026. Full fleet
-qualification remains incomplete. See [V3 notes](docs/RELEASE_NOTES_3.0.0.md)
+qualification remains incomplete. See [V3 notes](docs/history/records/RELEASE_NOTES_3.0.0.md)
 for the immutable source commit and acceptance boundaries.
 
 ### Added
@@ -1059,7 +1059,7 @@ for the immutable source commit and acceptance boundaries.
 - V3 source publication does not establish full fleet acceptance. Pixel/Portal
   task quality, full model-switchboard qualification,
   and installed update/rollback/reboot acceptance remain incomplete. See the
-  [promotion record](docs/PUBLIC_BETA_PROMOTION_2026-09.md) for evidence and
+  [promotion record](docs/history/records/PUBLIC_BETA_PROMOTION_2026-09.md) for evidence and
   known limitations; source and CI passes do not imply full fleet acceptance.
 
 ## [2.6.0] - 2026-07-28

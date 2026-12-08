@@ -7,7 +7,7 @@ on:
       - 'ods/tests/test-memory-shepherd-archive-collisions.py'
       - '.github/workflows/test-memory-archive-collisions.yml'
   push:
-    branches: [main, public-beta]
+    branches: [main]
     paths:
       - 'ods/memory-shepherd/**'
       - 'ods/tests/test-memory-shepherd-archive-collisions.py'

@@ -1,6 +1,8 @@
 # ODS Mode Switch
 
-One-command switching between local, cloud, and hybrid LLM modes.
+Switch the configured model route between local, cloud and hybrid modes.
+Managed vLLM supports local mode only; external routes are installer-managed.
+See [Engine Provider Modes](architecture/ENGINE-PROVIDER-MODES.md).
 
 ---
 
@@ -10,7 +12,7 @@ One-command switching between local, cloud, and hybrid LLM modes.
 # Check current mode
 ods mode
 
-# Switch to local mode (llama-server, requires GPU)
+# Switch to the configured local engine (GPU or sufficient CPU/RAM)
 ods mode local
 
 # Switch to cloud mode (LiteLLM + API keys, no GPU needed)
@@ -27,10 +29,11 @@ ods restart
 
 ## How It Works
 
-One env var (`LLM_API_URL`) controls where all services send LLM requests.
+`ODS_MODE`, `LLM_API_URL` and generated gateway configuration control routing.
+Individual apps also have authenticated gateway or model-router endpoints.
 Three modes are user-selectable via `ods mode`. AMD GPUs use local mode like
 every other GPU. The maintainer contract for provider modes lives in
-[Engine Provider Modes](ENGINE-PROVIDER-MODES.md).
+[Engine Provider Modes](architecture/ENGINE-PROVIDER-MODES.md).
 
 | Mode | `LLM_API_URL` | `ODS_MODE` | LiteLLM config |
 |------|---------------|--------------|-----------------|
@@ -38,26 +41,31 @@ every other GPU. The maintainer contract for provider modes lives in
 | **cloud** | `http://litellm:4000` | `cloud` | `config/litellm/cloud.yaml` |
 | **hybrid** | `http://litellm:4000` | `hybrid` | `config/litellm/hybrid.yaml` |
 
-All compose files reference `${LLM_API_URL:-http://llama-server:8080}`, so existing installs work without changes.
+The table shows baseline container routes. It is not an instruction to replace
+the native, vLLM or external routing saved by your installer.
 
 In local mode, an install whose model runs outside the stack sends requests
 through LiteLLM (`LLM_API_URL=http://litellm:4000`): the Windows Portal's
 `llama-server.exe` on an AMD GPU, or an external OpenAI-compatible server set
-with `--external-llm-url`.
+with `--external-llm-url`. Managed vLLM also routes through LiteLLM and
+model-router. `ods mode cloud` and `ods mode hybrid` reject managed vLLM without
+changing state. External routes reject mode switching until the installer has
+removed that route with `--no-external-llm`.
 
 ---
 
 ## Modes
 
 ### Local Mode (default)
-All inference runs on your hardware via llama-server.
+Inference uses the configured local engine. Web search and enabled external
+integrations still have their own network boundaries.
 
 | Aspect | Details |
 |--------|---------|
-| **LLM** | llama-server (GGUF models) |
+| **LLM** | llama-server (GGUF), or eligible managed vLLM |
 | **Cost** | $0 (electricity only) |
 | **Requires** | GPU or CPU with sufficient RAM |
-| **Web Search** | via SearXNG |
+| **Web Search** | Separate configured provider; local model mode does not make search offline |
 
 ```bash
 ods mode local
@@ -69,7 +77,7 @@ LLM requests routed through LiteLLM to cloud APIs.
 | Aspect | Details |
 |--------|---------|
 | **LLM** | Claude, GPT-4o, MiniMax via LiteLLM |
-| **Cost** | ~$0.003-0.06/1K tokens |
+| **Cost** | Set by the selected provider and model |
 | **Requires** | Internet, API keys |
 | **GPU** | Not needed |
 
@@ -102,7 +110,7 @@ AMD GPUs run in local mode on llama.cpp's `llama-server`, like every other GPU:
 the Vulkan container image on Linux (ROCm is optional) and `llama-server.exe`
 on Windows. The former `lemonade` mode is retired. An installer rerun moves an
 install that used it to local mode; until then ODS reads it as `local`. See
-[AMD GPUs now run on llama.cpp](MIGRATION-LEMONADE-TO-LLAMACPP.md).
+[AMD GPUs now run on llama.cpp](operations/MIGRATION-LEMONADE-TO-LLAMACPP.md).
 
 For AMD Strix Halo performance tuning (GRUB, kernel module, sysctl settings), see [`config/system-tuning/README.md`](../config/system-tuning/README.md).
 
@@ -147,13 +155,13 @@ the mode.
 ## Model Management
 
 ```bash
-# Show current model
+# Show configured model from .env
 ods model current
 
 # List available tiers
 ods model list
 
-# Swap to a different tier
+# Activate the tier GGUF if already downloaded
 ods model swap T3
 ```
 
@@ -164,26 +172,14 @@ For Dashboard downloads, loading catalog models, and manual GGUF swaps, see
 
 ## Architecture
 
-### Local Mode
-```
-User -> Open WebUI -> llama-server (local) -> Response
-```
-
-### Cloud Mode
-```
-User -> Open WebUI -> LiteLLM -> Cloud APIs (Claude/GPT-4o)
-```
-
-### Hybrid Mode
-```
-User -> Open WebUI -> LiteLLM -> llama-server (local) -> Response
-                                      |
-                                 [On timeout/error]
-                                      |
-                                 Cloud APIs (fallback)
-```
-
----
+<a id="local-mode"></a>
+<a id="cloud-mode-1"></a>
+<a id="hybrid-mode-1"></a>
+Portal and other enabled apps use their configured authenticated ODS route.
+Local mode reaches the selected model server, cloud mode reaches remote APIs,
+and hybrid mode configures local inference with remote fallback. Provider
+ownership and the model switchboard determine the intermediate gateway.
+See [Engine Provider Modes](architecture/ENGINE-PROVIDER-MODES.md).
 
 ## Files
 
@@ -212,14 +208,13 @@ User -> Open WebUI -> LiteLLM -> llama-server (local) -> Response
 
 | Feature | Local | Cloud | Hybrid |
 |---------|-------|-------|--------|
-| Internet required | No | Yes | Yes (for fallback) |
-| API keys required | No | Yes | Recommended |
-| GPU required | Yes | No | Yes |
-| Response quality | Good | Best | Best of both |
-| Cost | $0 | $$$ | $0 or $$$ |
-| Privacy | 100% local | Data to cloud | Local unless fallback |
+| Model execution | Configured local engine | Remote provider | Local with remote fallback |
+| Internet for inference | Not needed after provisioning | Required | Required for fallback |
+| Remote credentials | Not needed for local inference | Required | Required for fallback |
+| Hardware | GPU or sufficient CPU/RAM | No local model GPU needed | Local engine requirements |
 
----
+Model quality and cost depend on the selected models. Local inference does not
+make optional web search, connectors or workflows local-only.
 
 ## CLI Reference
 
@@ -274,14 +269,13 @@ ods restart
 
 ## Rollback
 
-If anything breaks, restore default behavior:
+For a managed llama.cpp installation, restoring local mode can restore its
+local routing:
+
 ```bash
 ods mode local
 ods restart
 ```
 
-Or manually edit `.env`:
-```bash
-ODS_MODE=local
-LLM_API_URL=http://llama-server:8080
-```
+This is not a model, data or engine rollback. Recover configuration from a
+reviewed backup when needed, and preserve native/vLLM provider endpoints.

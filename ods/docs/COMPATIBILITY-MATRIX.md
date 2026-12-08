@@ -1,131 +1,87 @@
 # ODS Compatibility Matrix
 
-ODS is built to run on a wide range of hardware: from high-end servers to older laptops and desktops (e.g. a 2015 PC or an older MacBook). This document summarizes **what runs where** and how we support **broad compatibility**.
-
-## Goals
-
-1. **Rock-solid installs** — Same install path works reliably across supported combinations.
-2. **Broad compatibility** — From a 12k+ server to a consumer machine or older hardware.
-3. **App integration library** — Extensions that work for the ODS version you are on (see [EXTENSIONS.md](EXTENSIONS.md) and [extensions/CATALOG.md](../extensions/CATALOG.md)).
-
----
+This is the installation compatibility summary. The
+[Support Matrix](SUPPORT-MATRIX.md) owns platform status, and the
+[Validation Matrix](releases/VALIDATION-MATRIX.md) identifies the evidence required for a
+release candidate. A detected GPU or passing distro-container check does not
+qualify every driver, model or installation on that platform.
 
 ## Platform overview
 
-| Platform        | Installer        | GPU / inference              | Status   |
-|----------------|------------------|------------------------------|----------|
-| Linux (native) | `./install.sh`   | NVIDIA, AMD, CPU-only        | Primary  |
-| macOS (Apple Silicon) | `./install.sh` | Metal (native)               | Supported |
-| Windows        | `.\install.ps1`  | Docker Desktop + WSL2, NVIDIA/AMD | Supported |
-| WSL2 (Linux in Windows) | `./install.sh` (Linux) | Depends on host GPU passthrough | Supported |
+| Platform | Entry point | Runtime and limits |
+|---|---|---|
+| Linux NVIDIA | `./install.sh` | Supported CUDA path; eligible native Linux/local catalog models can use [vLLM](setup/VLLM-SETUP.md) |
+| Linux AMD Strix Halo | `./install.sh` | Supported llama.cpp Vulkan path; ROCm is a separate selection |
+| Linux AMD discrete | `./install.sh` | Detected/routed, but hardware/model validation is still required |
+| Linux Intel Arc | Limited Linux A-series detection; explicit `--tier ARC` or `--tier ARC_LITE` when needed | Experimental SYCL path; local image preparation and target-hardware qualification remain required |
+| Linux CPU | `./install.sh` | Catalog fit limits apply; no promise of interactive performance |
+| Apple Silicon macOS | `./install.sh` | Supported native Metal inference, native Pixel and host helpers, plus Docker services |
+| Intel macOS | — | Unsupported by the current macOS installer |
+| Windows | `install.ps1` from PowerShell | Supported Ubuntu/WSL2 + Docker Desktop path; NVIDIA through WSL2, AMD through a managed Windows Vulkan process |
 
----
+Use the [Windows quickstart](WINDOWS-QUICKSTART.md) for the recommended PowerShell
+entry point. The legacy native PowerShell installer is not that entry point;
+its existence does not establish a supported installation without WSL2/Docker.
 
 ## Linux: distros and package managers
 
-The Linux installer detects the distro via `/etc/os-release` and chooses the right package manager and commands.
+The installer detects the distro through `/etc/os-release`. The current
+[CI smoke matrix](../../.github/workflows/matrix-smoke.yml) covers 11 distro
+containers:
 
-| Distro family   | Package manager | Typical distros                    | Notes |
-|-----------------|----------------|------------------------------------|-------|
-| Debian/Ubuntu   | apt            | Ubuntu 22.04/24.04/26.04, Debian 12, Linux Mint 21.3 | Most tested; Docker install via get.docker.com or distro packages. |
-| Fedora / RHEL   | dnf            | Fedora 41, Rocky Linux 9          | Package-manager and syntax checks in CI. |
-| Arch            | pacman         | Arch Linux, Manjaro, CachyOS      | Package-manager and syntax checks in CI; ensure curl and optional jq/rsync. |
-| openSUSE        | zypper         | openSUSE Tumbleweed               | Package-manager and syntax checks in CI; install Docker before running the installer. |
-| Other           | (detected)     | Derivatives of above               | Installer falls back to apt-style messages when unknown. |
+| Family | Package manager | CI coverage |
+|---|---|---|
+| Debian/Ubuntu | apt | Ubuntu 22.04, 24.04, 26.04; Debian 12; Mint 21.3 |
+| Fedora/RHEL | dnf | Fedora 41; Rocky Linux 9 |
+| Arch | pacman | Arch; Manjaro; CachyOS |
+| openSUSE | zypper | Tumbleweed |
 
-The distributions listed are the ones in the CI distro matrix, which checks
-package-manager detection, prerequisite installation and installer syntax in
-containers; it does not run full installs.
+These checks cover package-manager detection, prerequisite installation and
+installer syntax, not full installations or GPU execution. Use
+[Linux portability](setup/LINUX-PORTABILITY.md) for distro-specific prerequisites.
+Portal's Linux/WSL2 host runtime has narrower eligibility: Ubuntu 24.04/26.04 or
+Debian 12 with systemd as PID 1. Other supported paths retain the documented
+agent fallback. See [Portal eligibility](PIXEL.md#linux-and-wsl2-eligibility).
 
-**Minimum versions:** We test on current LTS and recent stable releases. Older versions may work but are not guaranteed; see [SUPPORT-MATRIX.md](SUPPORT-MATRIX.md) for tier definitions.
+## RAM, disk and model selection
 
----
+There is no universal minimum that guarantees a useful model or every optional
+service. The [model catalog](../config/model-library.json),
+[selector](../scripts/select-model.py) and
+[requirements phase](../installers/phases/04-requirements.sh) determine fit and
+installation checks. Weights, context/KV cache, runtime overhead, container
+images and selected services all consume resources.
 
-## Linux: GPU and CPU-only
+On unified-memory hosts, system RAM is shared with inference. Do not treat the
+host's full advertised RAM as dedicated VRAM. Consult the
+[hardware guide](setup/HARDWARE-GUIDE.md) and [model management](MODEL-MANAGEMENT.md)
+for current selection and context behavior. An older PC's age alone establishes
+neither compatibility nor performance.
 
-| Backend   | Use case              | Requirements                          | Compose overlay           |
-|-----------|------------------------|----------------------------------------|----------------------------|
-| **NVIDIA**| CUDA inference         | NVIDIA GPU, drivers, nvidia-container-toolkit | docker-compose.nvidia.yml |
-| **AMD**   | llama.cpp Vulkan (e.g. Strix Halo); ROCm optional | AMD GPU with the amdgpu driver (`/dev/dri`; `/dev/kfd` for ROCm) | docker-compose.amd.yml (+ docker-compose.amd-rocm.yml for ROCm) |
-| **Apple** | Metal (macOS only)     | Apple Silicon, macOS 13+              | Native binary + Docker   |
-| **CPU**   | No GPU                 | Any x86_64/arm64 Linux                | docker-compose.base.yml + CPU backend |
+## Docker and platform prerequisites
 
-**CPU-only path:** Supported. The installer detects no GPU (or no supported GPU), assigns a tier, and selects the CPU backend. Performance is lower but install and run work. Good for older PCs, headless servers, or testing.
+Linux requires Docker and Compose v2; the installer can prepare supported
+Linux dependencies. macOS requires Apple Silicon and a running supported Docker
+provider. Windows requires WSL2, Ubuntu and Docker Desktop's WSL2 integration;
+follow the Windows bootstrap and any requested restart.
 
-**Old PCs (e.g. 2015):** If the machine runs a supported Linux distro and can run Docker, the installer can run. Use a lower tier and smaller model; see tier mapping in [HARDWARE-GUIDE.md](HARDWARE-GUIDE.md) and [installers/lib/tier-map.sh](../installers/lib/tier-map.sh).
-
----
-
-## macOS
-
-| Variant        | Status   | Notes |
-|----------------|----------|-------|
-| Apple Silicon (M1/M2/M3/M4) | Supported | Metal-native LLM; Docker for other services. |
-| Intel Mac      | Not supported | Current macOS path assumes Apple Silicon and Metal. |
-
-**Minimum:** macOS 13 (Ventura) for Metal 3. Docker Desktop must be installed and running.
-
----
-
-## Windows
-
-| Setup                    | Status   | Notes |
-|-------------------------|----------|-------|
-| Docker Desktop + WSL2   | Supported | Primary path; GPU via Docker Desktop WSL2 backend. |
-| NVIDIA GPU              | Supported | When WSL2 GPU passthrough is configured. |
-| AMD GPU                 | Supported | When Docker Desktop and drivers are set up. |
-| Native Windows (no WSL2)| Not supported | Containers run in WSL2. |
-
-See [WINDOWS-QUICKSTART.md](WINDOWS-QUICKSTART.md) and [WSL2-GPU-PASSTHROUGH.md](WSL2-GPU-PASSTHROUGH.md) for setup.
-
----
-
-## RAM and disk
-
-| Resource | Minimum (practical) | Recommended | Notes |
-|----------|---------------------|-------------|-------|
-| RAM      | 8 GB                | 16 GB+      | Tier and model selection adapt; low RAM triggers warnings in phase 04. |
-| Disk     | 30 GB free          | 50 GB+      | For base images + model + optional services. |
-| GPU VRAM | 0 (CPU) or 6 GB+    | 8 GB+       | More VRAM allows larger models and ComfyUI. |
-
-The installer checks RAM and disk in phase 04 and can warn or block depending on configuration. See [installers/phases/04-requirements.sh](../installers/phases/04-requirements.sh).
-
----
-
-## Docker and kernel
-
-| Requirement     | Linux              | macOS / Windows     |
-|-----------------|--------------------|----------------------|
-| Docker          | 20.10+ recommended | Docker Desktop (current) |
-| Docker Compose | v2 (compose in Docker CLI) | Bundled with Docker Desktop |
-| Kernel (Linux) | 5.x+ typical       | N/A                  |
-| NVIDIA (Linux) | nvidia-container-toolkit | N/A (Windows: WSL2 + host driver) |
-
-The installer can install Docker on Linux (phase 05) or prompt you to install it. On macOS and Windows, install Docker Desktop first.
-
----
+The Linux NVIDIA container path also requires compatible host drivers and the
+NVIDIA Container Toolkit. Native AMD inference on Windows is not AMD GPU
+passthrough into Linux containers. Platform instructions are in
+[macOS quickstart](MACOS-QUICKSTART.md),
+[Windows quickstart](WINDOWS-QUICKSTART.md) and
+[Support Matrix](SUPPORT-MATRIX.md).
 
 ## Extensions and version compatibility
 
-Extensions declare compatibility with ODS versions via `compatibility.ods_min` (and optional `ods_max`) in their manifest. The script `scripts/validate-manifests.sh` and `ods config validate` check that enabled extensions are compatible with the current core version.
+The bundled registry and optional library have different roles. A library recipe
+is not a promise that its application is installed, enabled or qualified on every
+backend. Manifests declare dependencies, platform/backend support and ODS version
+bounds; configuration validation checks the declared contract, not real hardware
+behavior.
 
-- **All bundled extensions** in `extensions/services/` declare `ods_min: "2.0.0"` for the current release.
-- Adding a new extension: set `compatibility.ods_min` so the validator can warn on version mismatch. See [EXTENSIONS.md](EXTENSIONS.md) and [extensions/schema/README.md](../extensions/schema/README.md).
-
----
-
-## Summary table: “Can I run it?”
-
-| Scenario                    | Supported | Notes |
-|----------------------------|-----------|-------|
-| Linux Ubuntu 24.04/26.04 + NVIDIA | Yes       | Primary path. |
-| Linux Fedora + AMD GPU     | Yes       | llama.cpp Vulkan path (ROCm optional). |
-| Linux Debian + no GPU      | Yes       | CPU-only; lower tier. |
-| Linux Arch + NVIDIA        | Yes       | Use pacman for optional tools. |
-| Old PC (2015) + Linux + Docker | Possible | CPU-only or old GPU; use small model, check RAM. |
-| macOS Apple Silicon        | Yes       | Metal + Docker Desktop. |
-| macOS Intel                | No        | Not in current path. |
-| Windows + Docker Desktop + WSL2 | Yes | GPU if configured. |
-| Windows without WSL2       | No        | Containers need WSL2. |
-
-For the latest tier and platform status, see [SUPPORT-MATRIX.md](SUPPORT-MATRIX.md). For install steps, see [QUICKSTART.md](../QUICKSTART.md).
+Use [EXTENSIONS.md](development/EXTENSIONS.md), the
+[bundled catalog](../extensions/CATALOG.md), the
+[library](../extensions/library/README.md) and the
+[manifest schema](../extensions/schema/README.md). Check the selected entry's
+manifest instead of assuming every extension has the same minimum ODS version.

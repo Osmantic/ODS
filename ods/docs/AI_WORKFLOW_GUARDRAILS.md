@@ -85,5 +85,5 @@ Before adding any AI-driven workflow:
 
 AI tools help find issues. They do not replace tests, fleet validation, or
 release judgment. If an AI-assisted PR touches an operational surface listed in
-[HIGH_RISK_CHANGE_MAP.md](HIGH_RISK_CHANGE_MAP.md), it needs the same focused
+[HIGH_RISK_CHANGE_MAP.md](development/HIGH_RISK_CHANGE_MAP.md), it needs the same focused
 or release-grade validation as a human-authored PR.

@@ -1,287 +1,172 @@
 # ODS Integration Guide
 
-You've got ODS running. Now what? This guide shows how to connect your apps.
-
----
+Connect applications through the authenticated ODS gateway. This preserves the
+selected local, native, vLLM or remote model route across model changes. Direct
+engine endpoints vary by platform and bypass that routing contract.
 
 ## 1. OpenAI SDK Compatibility
 
-ODS exposes an OpenAI-compatible API. Just point your SDK at localhost.
+For a default loopback install, use these client settings:
 
-On Linux, WSL2 and Windows Docker installs, llama-server listens on the host
-port set by `OLLAMA_PORT` (default `11434`); 8080 is its port inside the
-container. Native macOS installs serve the model on the host at 8080, and native Windows
-AMD installs at `AMD_INFERENCE_PORT` from `.env` (normally 8080); use that port
-in the examples below instead.
+| Client setting | Value |
+|---|---|
+| Base URL | `http://localhost:4000/v1` (or the installed `LITELLM_PORT`) |
+| API key | The installation's `LITELLM_KEY`; keep it out of source control and logs |
+| Model | `ods/current` where offered, or an exact ID returned by `GET /v1/models` |
+
+The generated gateway configuration determines available aliases. Cloud-only
+configurations may expose different IDs; query the running gateway rather than
+copying a model filename from a hardware table. See
+[swap-safe extensions](development/SWAP-SAFE-EXTENSIONS.md).
+
+For the examples below, set your client's `OPENAI_API_KEY` to the gateway key,
+`OPENAI_BASE_URL` to that base URL and `ODS_MODEL` to a returned model ID. These
+are client process variables, not additional installer settings. Do not load
+`.env` as shell code or publish its contents.
 
 ### Python
 
-```bash
-pip install openai
-```
+With the OpenAI Python client installed:
 
 ```python
+import os
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="http://localhost:11434/v1",  # ODS llama-server
-    api_key="not-needed"  # Local, no auth required
+    base_url=os.environ["OPENAI_BASE_URL"],
+    api_key=os.environ["OPENAI_API_KEY"],
 )
-
 response = client.chat.completions.create(
-    model="qwen2.5-32b-instruct",  # Your running model
-    messages=[
-        {"role": "user", "content": "Hello!"}
-    ]
+    model=os.environ["ODS_MODEL"],
+    messages=[{"role": "user", "content": "Hello!"}],
 )
 print(response.choices[0].message.content)
 ```
 
 ### Node.js / TypeScript
 
-```bash
-npm install openai
-```
+With the OpenAI JavaScript client installed:
 
 ```javascript
 import OpenAI from 'openai';
 
-const openai = new OpenAI({
-  baseURL: 'http://localhost:11434/v1',
-  apiKey: 'not-needed',
+const client = new OpenAI({
+  baseURL: process.env.OPENAI_BASE_URL,
+  apiKey: process.env.OPENAI_API_KEY,
 });
-
-const response = await openai.chat.completions.create({
-  model: 'qwen2.5-32b-instruct',
+const response = await client.chat.completions.create({
+  model: process.env.ODS_MODEL,
   messages: [{ role: 'user', content: 'Hello!' }],
 });
-
 console.log(response.choices[0].message.content);
 ```
 
 ### curl
 
+List the gateway's model IDs first:
+
 ```bash
-curl http://localhost:11434/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "qwen2.5-32b-instruct",
-    "messages": [{"role": "user", "content": "Hello!"}]
-  }'
+curl --fail --silent --show-error "$OPENAI_BASE_URL/models" \
+  -H "Authorization: Bearer $OPENAI_API_KEY"
 ```
 
----
+For an installation exposing `ods/current`:
+
+```bash
+curl --fail --silent --show-error "$OPENAI_BASE_URL/chat/completions" \
+  -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"ods/current","messages":[{"role":"user","content":"Hello!"}]}'
+```
 
 ## 2. LangChain Integration
 
-```bash
-pip install langchain langchain-openai
-```
-
-```python
-from langchain_openai import ChatOpenAI
-
-llm = ChatOpenAI(
-    base_url="http://localhost:11434/v1",
-    api_key="not-needed",
-    model="qwen2.5-32b-instruct",
-    temperature=0.7,
-)
-
-response = llm.invoke("Explain quantum computing in one sentence.")
-print(response.content)
-```
-
-### With RAG (Qdrant + Embeddings)
-
-```python
-from langchain_openai import OpenAIEmbeddings
-from langchain_qdrant import Qdrant
-
-embeddings = OpenAIEmbeddings(
-    base_url="http://localhost:8090/v1",  # Embeddings service
-    api_key="not-needed",
-)
-
-# Connect to ODS's Qdrant
-qdrant = Qdrant.from_existing_collection(
-    embeddings=embeddings,
-    collection_name="documents",
-    url="http://localhost:6333",
-)
-
-# Query documents
-results = qdrant.similarity_search("What is the policy on refunds?")
-```
-
----
+Configure an OpenAI-compatible chat client with the same base URL, key and
+returned model ID. Retrieval is a separate service contract: Qdrant and embeddings
+must be enabled and healthy, and the application's collection, embedding model
+and credentials must match them. ODS does not create an arbitrary application's
+`documents` collection just by enabling RAG.
 
 ## 3. Continue.dev Setup
 
-Continue is an open-source AI code assistant that works in VS Code.
-
-1. Install Continue extension in VS Code
-2. Edit `~/.continue/config.json`:
-
-```json
-{
-  "models": [
-    {
-      "title": "ODS",
-      "provider": "openai",
-      "model": "qwen2.5-32b-instruct",
-      "apiBase": "http://localhost:11434/v1",
-      "apiKey": "not-needed"
-    }
-  ]
-}
-```
-
-3. Restart VS Code, select "ODS" in Continue panel
-
----
+Use the extension's OpenAI-compatible provider configuration with the gateway
+settings above. The format of a third-party editor's configuration is not owned
+by this repository; the old hard-coded `config.json` example is not a maintained
+ODS contract.
 
 ## 4. Cursor IDE Integration
 
-Cursor supports custom API endpoints.
-
-1. Open Cursor Settings → Models
-2. Add custom model:
-   - **API Base:** `http://localhost:11434/v1`
-   - **API Key:** `not-needed`
-   - **Model:** `qwen2.5-32b-instruct`
-
----
+Where the installed editor supports a custom OpenAI-compatible endpoint, supply
+the gateway settings above. A local URL must be reachable from the process
+making the request; an external service cannot reach your machine's `localhost`.
+Do not expose the gateway publicly merely to make an editor connection work.
 
 ## 5. n8n Workflow Examples
 
-ODS includes n8n for workflow automation. Access at `http://localhost:5678`.
+Enable n8n before using its default `http://localhost:5678` interface. Use the
+installed port and owner setup described in the
+[n8n guide](../extensions/services/n8n/README.md).
 
-### Creating Workflows
+An n8n workflow running on the ODS Compose network can call
+`http://litellm:4000/v1/chat/completions` with a bearer credential and the selected
+gateway model ID. Store the key in n8n credentials, not in exported workflow JSON.
+This keeps workflows independent of the current engine's container name or port.
 
-1. Open n8n at http://localhost:5678
-2. Sign in with `N8N_USER` and `N8N_PASS` from `.env` (an owner someone
-   created earlier on n8n's first-run screen keeps working instead)
-3. Create a new workflow or import from the n8n template library
-4. Use the "HTTP Request" node pointed at `http://llama-server:8080/v1/chat/completions` (Docker-internal URL)
-
-### Example Workflow Ideas
-
-| Workflow | Description |
-|----------|-------------|
-| Chat Endpoint | HTTP webhook → LLM → response |
-| Document Q&A | File upload → embeddings → Qdrant → LLM |
-| Voice Transcription | Audio → Whisper STT → text |
-| TTS API | Text → Kokoro TTS → audio |
-| Voice-to-Voice | STT → LLM → TTS pipeline |
-
----
+Document Q&A, speech and image workflows require their corresponding enabled
+services and API contracts; a model gateway alone does not provide those services.
 
 ## 6. REST API Reference
 
-### Endpoints
+| Gateway endpoint | Purpose |
+|---|---|
+| `GET /v1/models` | Discover configured model IDs |
+| `POST /v1/chat/completions` | Chat; `stream: true` requests streaming where the selected route supports it |
 
-| Endpoint | Description |
-|----------|-------------|
-| `POST /v1/chat/completions` | Chat (OpenAI compatible) |
-| `POST /v1/completions` | Text completion |
-| `GET /v1/models` | List available models |
-| `GET /health` | Health check |
-
-### Streaming
-
-```python
-from openai import OpenAI
-
-client = OpenAI(base_url="http://localhost:11434/v1", api_key="x")
-
-stream = client.chat.completions.create(
-    model="qwen2.5-32b-instruct",
-    messages=[{"role": "user", "content": "Write a poem"}],
-    stream=True
-)
-
-for chunk in stream:
-    if chunk.choices[0].delta.content:
-        print(chunk.choices[0].delta.content, end="", flush=True)
-```
-
----
+Model capability and provider behavior still apply. This guide does not claim
+that every OpenAI API or optional modality is implemented by every route.
+Dashboard lifecycle APIs on 3002 use a separate owner credential and must not be
+substituted for the model API.
 
 ## 7. Environment Variables
 
-Key variables in `.env` (see [.env.example](../.env.example) for the full list):
+| Installer variable | Role |
+|---|---|
+| `LITELLM_PORT` | Published gateway port; default 4000 |
+| `LITELLM_KEY` | Gateway bearer credential |
+| `OLLAMA_PORT` | Container llama-server host port; default 11434, not an Ollama service |
+| `LLM_MODEL`, `GGUF_FILE`, `CTX_SIZE` | Saved selection/context, not a live readiness probe |
+| `N8N_PORT`, `WEBUI_PORT` | Optional application port overrides |
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `OLLAMA_PORT` | 11434 | llama-server external port (maps to internal 8080) |
-| `WEBUI_PORT` | 3000 | Open WebUI port |
-| `N8N_PORT` | 5678 | n8n workflows port |
-| `LLM_MODEL` | *(tier-dependent)* | Model name used by the dashboard and model-aware services |
-| `CTX_SIZE` | 16384 | Context window size (tokens) |
-| `GGUF_FILE` | *(tier-dependent)* | GGUF model filename in data/models/ |
-
----
+See [`.env.example`](../.env.example). Native macOS and Windows AMD inference
+use their own endpoint; Windows native inference uses `LLAMA_SERVER_API_KEY`.
+The managed vLLM engine has no public host port. Prefer the gateway for clients.
 
 ## 8. Authentication Options
 
-### No Auth (Default)
+LiteLLM uses the generated `LITELLM_KEY`. Loopback binding does not remove the
+credential requirement. The former `LLM_API_KEY` example was not an ODS engine
+configuration contract. Follow the specific service's authentication settings;
+Open WebUI accounts and the dashboard owner key serve different purposes.
 
-Local-only, no auth required. Good for development.
-
-### API Key Auth
-
-Set in `.env`:
-```
-LLM_API_KEY=your-secret-key
-```
-
-Then include in requests:
-```python
-client = OpenAI(
-    base_url="http://localhost:11434/v1",
-    api_key="your-secret-key"
-)
-```
-
-### Open WebUI Auth
-
-Loopback-only ODS installs open directly. For a network deployment, Open WebUI
-has built-in user management:
-
-1. Set `WEBUI_AUTH=true` in `.env`
-2. Restart Open WebUI
-3. The first user becomes admin and can configure auth in Open WebUI settings
-
----
+For the Docker llama.cpp engine only, the direct host address defaults to
+`http://localhost:11434` (`OLLAMA_PORT`). This is separate from the authenticated
+gateway and from Windows-native AMD inference.
 
 ## Common Issues
 
 ### "Model not found"
 
-Check running model name:
-```bash
-curl http://localhost:11434/v1/models
-```
-
-Use the exact model name in your requests.
+Query `/v1/models` with the gateway credential and use a returned ID. Check the
+active route in Models; a saved `.env` model name does not prove it is running.
 
 ### Connection refused
 
-Ensure services are running:
-```bash
-docker compose ps
-```
-
-Check llama-server is ready:
-```bash
-docker compose logs llama-server | tail -20
-```
+Use `ods status` and `ods logs litellm` from the installed environment. Verify the
+gateway port and selected engine's readiness. On Windows, run `ods` inside the
+Ubuntu installation. See [model management](MODEL-MANAGEMENT.md) and
+[troubleshooting](TROUBLESHOOTING.md).
 
 ### Slow first response
 
-First request after start triggers model warm-up. Wait 30-60 seconds.
-
----
-
-*Built by The Collective*
+Inspect model loading and runtime status. Startup and response times depend on
+the model, hardware and context; there is no fixed warm-up time guaranteed by ODS.

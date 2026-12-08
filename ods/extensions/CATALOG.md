@@ -2,7 +2,7 @@
 
 This catalog lists all **bundled extensions** (services) that ship with ODS. Each extension has a `manifest.yaml` that declares its id, ports, health endpoint, and **version compatibility** (`compatibility.ods_min` / `ods_max`) so they work seamlessly for the ODS version you are on.
 
-For adding or authoring extensions, see [EXTENSIONS.md](../docs/EXTENSIONS.md) and [schema/README.md](schema/README.md).
+For adding or authoring extensions, see [EXTENSIONS.md](../docs/development/EXTENSIONS.md) and [schema/README.md](schema/README.md).
 
 ## Catalog overview
 

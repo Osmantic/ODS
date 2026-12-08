@@ -55,6 +55,29 @@ links. The job always prints the remaining known count. Do not increase the
 baseline merely to make a failing change pass; document the underlying source
 boundary and planned repair in review.
 
+## Current audit: 2026-12-06
+
+At local source `cc2dd82f73eba9fbf29c0297e2b1f6f6f6280334`, the working-tree
+scan covered 569 Markdown documents. Maintained relative paths and anchors
+resolve. The repository checker reports **70 unchanged vendor exceptions**:
+
+| Bundled document | Missing link occurrences |
+|---|---:|
+| `ods/vendor/pixel/docs/reference/document-inventory.md` | 34 |
+| `ods/vendor/pixel/docs/releases/evidence-index.md` | 34 |
+| `ods/vendor/pixel/docs/status.md` | 2 |
+
+The 103-link table above records the earlier baseline, not the current count.
+The [bundle verifier](../scripts/verify-pixel-bundle.py) binds visible source to
+its pinned Git bundle. Editing those vendor documents alone would break that
+identity; the bundle, vendor bytes and link baseline were preserved.
+
+The [link and source audit](history/reviews/2026-12-05-history/README.md#link-and-source-audit)
+records external-link checks, corrected source claims and verification limits.
+HTTP success alone does not verify a page's claims, an installed application or
+a release. Local/example URLs and commands in code blocks are outside the
+external documentation-link scan.
+
 ## Public-record conventions
 
 - Bind release claims to an exact source revision and distinguish source tests,

@@ -1,20 +1,20 @@
-# ODS V3 Pre-Release
+# ODS V3
 
 > **Release channel:** the install commands on this page fetch development `main`, which is not signed. A signed-source path is staged in [Verified Install Preview](docs/VERIFIED_INSTALL_PREVIEW.md); it is not active until the first eligible immutable release is published, and historical `v3.0.0` is not eligible.
 
 **Osmantic Deployment System**
 
-**Public testing and refinement ahead of the official V3 launch.**
 Try it, share feedback, and help us improve the experience. See the
-[V3 Pre-Release notes](docs/RELEASE_NOTES_3.0.0.md) for current qualification status.
+[V3 release notes](docs/history/records/RELEASE_NOTES_3.0.0.md) for the historical snapshot and
+[Release Channels](docs/RELEASE_CHANNELS.md) for current channel guidance.
 
-[![License: Apache 2.0 + Pixel ODS-only](https://img.shields.io/badge/License-Apache%202.0%20%2B%20Pixel%20ODS--only-blue.svg)](LICENSING.md)
+[![License: ODS: Apache-2.0 · Portal: ODS-only](https://img.shields.io/badge/License-ODS%3A%20Apache--2.0%20%C2%B7%20Portal%3A%20ODS--only-blue.svg)](LICENSING.md)
 [![Docker](https://img.shields.io/badge/Docker-Required-2496ED?logo=docker)](https://docs.docker.com/get-docker/)
 [![NVIDIA](https://img.shields.io/badge/NVIDIA-GPU%20Accelerated-76B900?logo=nvidia)](https://developer.nvidia.com/cuda-toolkit)
-[![AMD](https://img.shields.io/badge/AMD-Strix%20Halo%20ROCm-ED1C24?logo=amd)](https://rocm.docs.amd.com/)
+[![AMD](https://img.shields.io/badge/AMD-Strix%20Halo%20Vulkan-ED1C24?logo=amd)](docs/SUPPORT-MATRIX.md)
 [![n8n](https://img.shields.io/badge/n8n-Workflows-FF6D5A?logo=n8n)](https://n8n.io)
 
-**Your turnkey local AI stack.** Buy hardware. Run installer. AI running.
+**Your local AI stack.** ODS installs and manages models, a browser interface and optional services on supported hardware.
 
 Pixel source ships inside ODS with an ODS-only use and distribution grant;
 other ODS code remains Apache-2.0. See [Licensing](LICENSING.md) for the
@@ -30,11 +30,11 @@ boundary and third-party notices.
 > | **macOS** (Apple Silicon) | **Supported** — install and run today |
 > | **Windows** (NVIDIA + AMD) | **Supported** — install and run today |
 >
-> All three platforms have one-command installers. See [`docs/SUPPORT-MATRIX.md`](docs/SUPPORT-MATRIX.md) for each platform's support tier.
+> All three platforms have one-command installers. See [`docs/SUPPORT-MATRIX.md`](docs/SUPPORT-MATRIX.md) for each platform's support status and validation limits.
 
-See [`docs/SUPPORT-MATRIX.md`](docs/SUPPORT-MATRIX.md) for current support tiers and platform status.
+See [`docs/SUPPORT-MATRIX.md`](docs/SUPPORT-MATRIX.md) for current platform status and validation limits.
 Launch-claim guardrails: [`docs/PLATFORM-TRUTH-TABLE.md`](docs/PLATFORM-TRUTH-TABLE.md)
-Known-good version baselines: [`docs/KNOWN-GOOD-VERSIONS.md`](docs/KNOWN-GOOD-VERSIONS.md)
+Known-good version baselines: [`docs/KNOWN-GOOD-VERSIONS.md`](docs/history/records/KNOWN-GOOD-VERSIONS.md)
 
 ## Installer Evidence
 
@@ -47,9 +47,10 @@ Known-good version baselines: [`docs/KNOWN-GOOD-VERSIONS.md`](docs/KNOWN-GOOD-VE
 
 ---
 
-## 5-Minute Quickstart
+<a id="5-minute-quickstart"></a>
+## Quickstart
 
-> **Prerequisites:** `curl` and `jq` must be installed. The installer will auto-install `jq` if missing, but `curl` is required to fetch the installer itself.
+> **Prerequisites:** Docker with Compose on Linux/macOS, Apple Silicon for macOS, and WSL2 with Docker Desktop for Windows. The Linux installer can prepare missing prerequisites on supported distributions. See [Quick Start](QUICKSTART.md).
 
 ```bash
 # One-line install for Linux/macOS shells
@@ -82,18 +83,18 @@ existing binaries. The Custom menu offers the same separate choice.
 
 The installer auto-detects your GPU, picks the right model, generates secure passwords, and starts everything. Open the address it prints when it finishes: **http://localhost:3001** for the ODS Dashboard and Portal, or **http://localhost:3000** for Open WebUI on hosts that use it.
 
-On Linux Docker installs, llama-server is exposed to the host on **http://localhost:11434** (`OLLAMA_PORT`) and runs on `8080` inside Docker. Use `llama-server:8080` only from other containers on the ODS network. macOS native Metal and the Windows AMD `llama-server.exe` use **http://localhost:8080** unless overridden; the Windows server requires its API key.
+On Linux Docker installs using llama.cpp, llama-server is exposed to the host on **http://localhost:11434** (`OLLAMA_PORT`) and runs on `8080` inside Docker. Use `llama-server:8080` only from other containers on the ODS network. macOS native Metal and the Windows AMD `llama-server.exe` use **http://localhost:8080** unless overridden; the Windows server requires its API key. Managed vLLM has no host inference port; apps use the configured ODS gateway. See [vLLM setup](docs/setup/VLLM-SETUP.md).
 
 To use a model server you already run, such as Ollama, LM Studio or Lemonade
 Server, install with `--external-llm-url` and the related options; see
 [Can ODS reuse a model already running in Ollama or LM Studio?](docs/FAQ.md#can-ods-reuse-a-model-already-running-in-ollama-or-lm-studio).
 Installs made with the retired `--use-existing-lemonade` option move to that
 route when the installer runs again; see
-[AMD GPUs now run on llama.cpp](docs/MIGRATION-LEMONADE-TO-LLAMACPP.md).
+[AMD GPUs now run on llama.cpp](docs/operations/MIGRATION-LEMONADE-TO-LLAMACPP.md).
 
 ### Instant Start (Bootstrap Mode)
 
-By default, ODS uses **bootstrap mode** so you can start before the full model arrives:
+Eligible llama.cpp installs use **bootstrap mode** to start before a larger model arrives. It is skipped for an available target, offline/cloud mode, managed vLLM and the host-native Windows route:
 
 1. It starts Qwen3.5 2B (about 1.3 GB) as soon as the core services are up
 2. You can chat while the full model for your hardware downloads in the background
@@ -118,30 +119,17 @@ To skip bootstrap and wait for the full model: `./install.sh --no-bootstrap`
 ./install.sh    # Auto-detects chip, launches Metal-accelerated inference + Docker services
 ```
 
-llama-server runs natively with Metal GPU acceleration; all other services run in Docker. See [`docs/MACOS-QUICKSTART.md`](docs/MACOS-QUICKSTART.md) for details.
+llama-server uses native Metal inference. Pixel and managed host helpers also run natively; Dashboard, ingress, sandbox and supporting services run in Docker. See [`docs/MACOS-QUICKSTART.md`](docs/MACOS-QUICKSTART.md) for details.
 
 ### Windows (NVIDIA + AMD)
 
 > **Prerequisite:** Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) with WSL2 backend and make sure it is running before you start.
 
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    $ProgressPreference = 'SilentlyContinue'
-    $odsSrc = Join-Path $env:TEMP ('ods-install-' + [guid]::NewGuid().ToString('N'))
-    $odsZip = Join-Path $odsSrc 'ods-main.zip'
-    New-Item -ItemType Directory -Path $odsSrc | Out-Null
-    Invoke-WebRequest -UseBasicParsing 'https://github.com/Osmantic/ODS/archive/refs/heads/main.zip' -OutFile $odsZip
-    Expand-Archive -LiteralPath $odsZip -DestinationPath $odsSrc
-    $odsEntry = Join-Path $odsSrc 'ODS-main\install.ps1'
-    if (-not (Test-Path -LiteralPath $odsEntry -PathType Leaf)) { throw 'The downloaded archive does not contain the ODS installer.' }
-    Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-    & $odsEntry
-}
-```
+Use the [Windows Quickstart](docs/WINDOWS-QUICKSTART.md#start-in-windows-powershell)
+for the maintained PowerShell command and prerequisite checks.
 
-The Windows entry point guides Ubuntu/WSL2 preparation and requires Pixel with
-Hermes disabled. Start in normal PowerShell; feature preparation may request
+The Windows entry point guides Ubuntu/WSL2 preparation and requires Pixel. Fresh
+installs disable Hermes; reruns preserve an added Hermes selection. Start in normal PowerShell; feature preparation may request
 administrator approval and a restart. The runtime lives at `~/ods` inside Ubuntu;
 manage it there with `ods status` (or `./ods-cli status`). Docker Desktop must expose Docker/Compose
 to that distribution. Existing native Windows installations are not migrated.
@@ -166,14 +154,14 @@ validation and download path; retention does not itself verify their contents.
 
 ### Uninstall
 
-Linux/macOS:
+Linux/macOS, or inside Ubuntu on Windows/WSL:
 
 ```bash
 cd ~/ods
 ./ods-uninstall.sh --force
 ```
 
-Windows:
+Legacy native Windows installations only:
 
 ```powershell
 $installDir = "$env:USERPROFILE\ods"
@@ -208,16 +196,20 @@ source checkout with `.\ods\installers\windows\ods.ps1 uninstall --force`.
 
 ## What's Included
 
+The bundled registry has **31 service manifests**; the optional library has
+**170 entries**. This is a component overview, not the Core install list.
+
 | Component | Purpose | Port | Backend |
 |-----------|---------|------|---------|
 | **llama-server** | LLM inference engine | Linux Docker: 11434 host / 8080 container; native macOS/Windows: 8080 host | Core GPU backend |
-| **Open WebUI** | Alternative chat interface; add from the Extensions Library on qualified Linux installs | 3000 when enabled | Optional on qualified Linux hosts |
+| **vLLM** | Catalog-selected engine on eligible native Linux NVIDIA hosts | Internal 8000; no host port | Alternative managed engine |
+| **Open WebUI** | Alternative browser chat interface | 3000 when enabled | Optional alongside Portal; default on other hosts |
 | **Dashboard** | System status, GPU metrics, service health | 3001 | Core |
 | **Dashboard API** | Backend API for dashboard | 3002 | Core |
-| **LiteLLM** | Multi-model API gateway | 4000 | Recommended |
+| **LiteLLM** | Authenticated model API gateway | 4000 | Core |
 | **Token Spy** | Token usage monitor | 3005 | Recommended |
 | **SearXNG** | Self-hosted web search | 8888 | Recommended |
-| **Portal** | Core conversational assistant in Dashboard; default chat on fresh qualified Linux installs | Private Unix socket; no host TCP port | Core feature on qualified hosts |
+| **Portal** | Conversational assistant in Dashboard on qualified Linux/WSL2 and native macOS | Dashboard `/pixel` on 3001 | Core feature on qualified hosts |
 | **Hermes Agent** | Independent general-purpose agent | 9120 via auth proxy; 9119 internal | Optional |
 | **APE** | Agent Policy Engine for policy/audit controls | 7890 | Optional |
 | **OpenCode** | Browser IDE / coding assistant | 3003 | Optional host service |
@@ -243,114 +235,44 @@ The installer **automatically detects your GPU**, assigns a hardware tier, then 
 
 Large-context tiers still use 128K where the selected tier/model supports it.
 
-The examples below are current catalog-selector outputs for common hardware envelopes. Exact installs can differ with detected VRAM/RAM, host architecture, existing downloads, or explicit profile overrides. Throughput still needs a local benchmark after first launch.
+See the [catalog targets](../README.md#hardware-and-model-selection) and
+[Hardware Sizing](docs/setup/HARDWARE-GUIDE.md) for memory policy. Fresh native Linux
+NVIDIA installs can select the [managed vLLM engine](docs/setup/VLLM-SETUP.md) instead
+of GGUF inference when one GPU meets its catalog requirements.
 
-### AMD Strix Halo (Unified Memory)
-
-| Tier / envelope | Current default catalog pick | Context | Example hardware |
-|------|--------------|---------|-----------------|
-| SH_COMPACT / 64GB unified RAM | qwen3.6-35b-a3b | 128K | Ryzen AI MAX+ 395 (64GB) |
-| SH_LARGE / 96GB unified RAM | qwen3.6-35b-a3b | 128K | Ryzen AI MAX+ 395 (96GB) |
-| SH_LARGE / 124GB unified RAM | qwen3.6-35b-a3b | 128K | Ryzen AI MAX+ 395 (128GB class) |
-
-Unified-memory hosts are routed away from qwen3-coder-next when that model would otherwise be selected, because current repo policy documents correctness issues on those backends. Bootstrap mode uses `qwen3.5-2b` for instant startup; the full model downloads in the background via GGUF from HuggingFace.
-
-**Inference backend:** llama.cpp's `llama-server`, as on every platform. Linux AMD installs run its Vulkan container image by default (ROCm is optional); Windows AMD installs run `llama-server.exe` (Vulkan) on Windows.
-
-### NVIDIA (Discrete GPU)
-
-| Tier / envelope | Current default catalog pick | Context | Example GPUs |
-|------|--------------|---------|--------------|
-| 0 / 8GB CPU fallback | qwen3.5-2b (Q8 KV CPU profile) | 64K | Low-RAM CPU-only |
-| 1 / 8GB discrete VRAM | qwen3.5-9b (Q8 KV profile) | 64K | RTX 4060, RTX 5070 Laptop |
-| 2 / 12-16GB discrete VRAM | qwen3.5-9b | 64K | RTX 4070-class, RTX 4080 |
-| 3 / 24-32GB discrete VRAM | qwen3.5-27b | 64K | RTX 4090, RTX 5090 |
-| 4 / 40-62GB discrete VRAM | qwen3.6-35b-a3b | 128K | A100 40GB, A6000 Ada, L40S |
-| NV_ULTRA / 90GB+ amd64 discrete VRAM | qwen3-coder-next | 128K | Multi-GPU A100/H100 |
-| NV_ULTRA / 90GB+ arm64 unified memory | qwen3.6-35b-a3b | 128K | DGX Spark / GB10-class hosts |
-
-### Apple Silicon (Unified Memory, Metal)
-
-| Tier / envelope | Current default catalog pick | Context | Example hardware |
-|------|--------------|---------|-----------------|
-| 0 / 8GB unified RAM | nvidia-nemotron3-nano-4b | 64K | M1/M2 base (8GB) |
-| 1 / 16GB unified RAM | qwen3.5-9b | 64K | M4 Mac Mini (16GB) |
-| 2 / 24-36GB unified RAM | qwen3.5-9b | 64K | M4 Pro Mac Mini, M3 Max MacBook Pro |
-| 3 / 48GB unified RAM | qwen3.6-35b-a3b | 128K | M4 Pro (48GB), M2 Max (48GB) |
-| 4 / 64GB+ unified RAM | qwen3.6-35b-a3b | 128K | M2 Ultra Mac Studio, M4 Max (64GB+) |
-
-### Intel Arc (Linux, SYCL)
-
-| Tier / envelope | Current default catalog pick | Context | Example hardware |
-|------|--------------|---------|------------------|
-| ARC_LITE / 6GB discrete VRAM | qwen3.5-4b | 64K | Arc A380 |
-| ARC_LITE / 8GB discrete VRAM | qwen3.5-4b | 64K | Arc A750 |
-| ARC / 16GB discrete VRAM | qwen3.5-9b | 64K | Arc A770 16GB, newer Arc GPUs |
-
-Gemma 4 profile tiers remain in the installer tier maps: E2B on entry hardware, E4B on midrange hardware, 26B-A4B on pro hardware, and 31B on large/ultra hardware. Override with: `./install.sh --tier 3`.
-
-See [docs/HARDWARE-GUIDE.md](docs/HARDWARE-GUIDE.md) for buying recommendations.
-
----
+<a id="amd-strix-halo-unified-memory"></a>
+<a id="nvidia-discrete-gpu"></a>
+<a id="apple-silicon-unified-memory-metal"></a>
+<a id="intel-arc-linux-sycl"></a>
+Linux NVIDIA, AMD Strix Halo, Windows/WSL2 and Apple Silicon have supported
+paths. Intel Arc is experimental; AMD discrete GPUs require validation.
+These support states are separate from installer model-sizing tiers. See [Support Matrix](docs/SUPPORT-MATRIX.md).
 
 ## Architecture
 
-### AMD Strix Halo (platform-selected accelerated backend)
+<a id="amd-strix-halo-platform-selected-accelerated-backend"></a>
+<a id="nvidia-llama-server--cuda"></a>
+Dashboard serves Portal on eligible hosts. Open WebUI is optional alongside
+Portal and remains the chat interface elsewhere. LiteLLM and model-router route
+enabled apps to the configured local or explicitly selected remote model.
 
-```
-┌─────────────────────────────────────────────────┐
-│                   Open WebUI                    │
-│               (localhost:3000)                  │
-└─────────────────────┬───────────────────────────┘
-                      │
-┌─────────────────────▼───────────────────────────┐
-│               llama-server backend              │
-│     Linux host :11434 / Docker :8080/v1       │
-│     native macOS/Windows host :8080/v1        │
-│        catalog-selected local GGUF model        │
-└─────────────────────────────────────────────────┘
-         │                              │
-┌────────▼────────┐            ┌───────▼────────┐
-│ Pixel / Hermes  │            │    Dashboard    │
-│ agent selection │            │ (Pixel toolbar) │
-└─────────────────┘            └────────────────┘
+Linux composes the base stack, GPU/engine overlays and enabled extension
+fragments. macOS uses native Metal inference and native Pixel with Docker
+supporting services. The recommended Windows installer runs the stack in
+Ubuntu/WSL2; AMD inference runs in an authenticated native Windows process.
 
-┌─────────────┐  ┌─────────────┐  ┌─────────────┐
-│ n8n (:5678) │  │Qdrant(:6333)│  │LiteLLM(:4000)│
-│  Workflows  │  │  Vector DB  │  │ API Gateway │
-└─────────────┘  └─────────────┘  └─────────────┘
-```
-
-### NVIDIA (llama-server + CUDA)
-
-```
-┌─────────────────────────────────────────────────┐
-│                   Open WebUI                    │
-│               (localhost:3000)                  │
-└─────────────────────┬───────────────────────────┘
-                      │
-┌─────────────────────▼───────────────────────────┐
-│               llama-server (CUDA)               │
-│     Linux host :11434 / Docker :8080/v1          │
-│        catalog-selected local GGUF model        │
-└─────────────────────────────────────────────────┘
-         │                              │
-┌────────▼────────┐            ┌───────▼────────┐
-│    Whisper      │            │     Kokoro      │
-│ (STT :9000)     │            │ (TTS :8880)     │
-└─────────────────┘            └────────────────┘
-
-┌─────────────┐  ┌─────────────┐  ┌─────────────┐
-│ n8n (:5678) │  │Qdrant(:6333)│  │LiteLLM(:4000)│
-│  Workflows  │  │  Vector DB  │  │ API Gateway │
-└─────────────┘  └─────────────┘  └─────────────┘
-```
+Use `ods` lifecycle commands so the compose resolver preserves this topology.
+See [Engine Provider Modes](docs/architecture/ENGINE-PROVIDER-MODES.md) and
+[Compose Resolver Contracts](docs/architecture/COMPOSE_RESOLVER_CONTRACTS.md).
 
 ## Modding & Customization
 
 ### Extension Services
 
-Each service under `extensions/services/` IS the mod. Drop in a directory, run `ods enable <service>`, and it appears in compose, CLI, dashboard, and health checks.
+Each bundled service has a manifest and compose fragment under
+`extensions/services/`. Match the manifest schema, feature flag, dependencies
+and supported backends; the registry then exposes it to compose, CLI, Dashboard
+and health checks. Enable it and start it explicitly:
 
 ```
 extensions/services/
@@ -360,16 +282,17 @@ extensions/services/
 ```
 
 ```bash
-ods enable my-service    # Enable an extension
+ods enable my-service    # Persist enablement and refresh compose selection
+ods start my-service     # Start the enabled service
 ods disable my-service   # Disable it
 ods list                 # See all services and status
 ```
 
-Full guide: [docs/EXTENSIONS.md](docs/EXTENSIONS.md)
+Full guide: [docs/EXTENSIONS.md](docs/development/EXTENSIONS.md)
 
 ### Installer Architecture
 
-The installer is modular — 41 library modules, a shared service registry, and
+The installer uses focused library modules, a shared service registry, and
 14 ordered phase files. The architecture doc also maps the generated config writers
 that have to stay in sync across Linux, macOS, Windows, bootstrap upgrades, and
 host-agent model activation.
@@ -383,9 +306,9 @@ installers/phases/    # Sequential install steps (01-preflight through 13-summar
 install-core.sh       # Orchestrator that sources the libraries and runs the phases
 ```
 
-Every file has a standardized header: Purpose, Expects, Provides, Modder notes.
+Module headers describe purpose, expected inputs, provided functions and modder notes.
 
-Full guide with copy-paste recipes: [docs/INSTALLER-ARCHITECTURE.md](docs/INSTALLER-ARCHITECTURE.md)
+Full guide with copy-paste recipes: [docs/INSTALLER-ARCHITECTURE.md](docs/architecture/INSTALLER-ARCHITECTURE.md)
 
 ## Configuration
 
@@ -423,21 +346,23 @@ ods status              # Health checks + GPU status
 ods list                # Show all services and their state
 ods logs <service>      # Tail logs (accepts aliases: llm, stt, tts)
 ods restart [service]   # Restart one or all services
-ods start / stop        # Start or stop the stack
+ods start               # Start the stack
+ods stop                # Stop the stack
 
-# LLM mode switching
+# LLM mode switching (managed vLLM stays local)
 ods mode                # Show current mode (local/cloud/hybrid)
 ods mode cloud          # Switch to cloud APIs via LiteLLM
-ods mode local          # Switch to local llama-server
+ods mode local          # Switch to the configured local engine
 ods mode hybrid         # Local primary, cloud fallback
 
 # Model management (local mode)
-ods model current       # Show active model
-ods model list          # List available tiers
-ods model swap T3       # Switch to a different tier
+ods model current       # Show configured model from .env
+ods model list          # List tier-map defaults, not the full catalog
+ods model swap T3       # Activate the tier GGUF if already downloaded
 
 # Extensions
 ods enable n8n          # Enable an extension
+ods start n8n           # Start it
 ods disable whisper     # Disable an extension
 
 # Configuration
@@ -484,40 +409,31 @@ ods mode                               # Show current mode
 
 ## Comparison
 
-ODS builds on tools you may already use rather than replacing them. It installs them, wires them
-together, and gives you one place to run them.
-
-| If you use… | It gives you | ODS adds |
-|---|---|---|
-| **Ollama, llama.cpp or LM Studio** | Local model serving | Hardware-aware model choice, the surrounding services, and a dashboard to manage them |
-| **Open WebUI** | A chat UI with RAG, voice and image-generation integrations | Installs and configures it next to local inference, speech, search and image services, and manages sign-in and network exposure |
-| **LocalAI** | An OpenAI-compatible API with text, audio and image backends | A dashboard, the Portal agent, workflows, and a catalog of add-on apps around local inference |
-| **n8n's self-hosted AI starter kit** | Workflow automation with a local model | Workflows as one part of a managed local AI server |
-
-ODS's own focus is the layer around those tools: detecting your hardware (NVIDIA, AMD Strix Halo,
-Apple Silicon, with CPU and cloud fallbacks; Intel Arc by manual `--tier`), choosing and verifying
-models, lifecycle commands (install, update, backup, uninstall), and an extension catalog.
-
----
+ODS supplies hardware-aware model selection, verified downloads, service
+configuration, lifecycle commands and an extension catalog around the underlying
+model servers and applications. See [Why ODS?](../README.md#why-ods) for the
+practical overview.
 
 ## Troubleshooting FAQ
 
 **llama-server won't start / OOM errors**
-- Reduce `CTX_SIZE` in `.env` (try 4096)
-- Use a smaller model: `./install.sh --tier 1`
+- Inspect fit and lower the model or context through Dashboard → Models.
+- Hermes needs 64K; a smaller safe context may leave ODS Talk unavailable.
+- For managed vLLM, use [vLLM setup](docs/setup/VLLM-SETUP.md) instead of GGUF tuning.
 
-**"Model not found" on first boot**
-- First launch downloads the model (10-30 min depending on size)
-- Watch progress: `ods logs llm`
+**Model not ready on first boot**
+- Model downloads and runtime compilation can take time; inspect `ods status` and `ods logs llm`.
+- A background GGUF upgrade has a separate `logs/model-upgrade.log`.
 
-**Open WebUI shows "Connection error"**
-- llama-server is still loading. On Linux Docker installs, wait for the host health check to pass: `curl localhost:11434/health`
-- On macOS native Metal and with the Windows AMD `llama-server.exe`, use `curl localhost:8080/health`
-- From another container on the ODS network, use `http://llama-server:8080/health`
+**Open WebUI shows a connection error**
+- Inspect the configured model route and service health. Container llama-server
+  normally uses host `11434`; native endpoints differ and Windows AMD requires
+  authentication. vLLM has no host inference port.
+- Follow [post-install checks](docs/setup/POST-INSTALL-CHECKLIST.md) for the installed path.
 
 **Port already in use**
-- Change ports in `.env` (e.g., `WEBUI_PORT=3001`)
-- Or stop the conflicting service: `sudo lsof -i :3000`
+- Choose an unused service port in `.env`, such as `WEBUI_PORT=9090`, then restart.
+- Inspect the conflict with `lsof -i :3000`; keep `3001` for the Dashboard.
 
 **Docker permission denied**
 - Add yourself to the docker group: `sudo usermod -aG docker $USER`
@@ -544,13 +460,13 @@ models, lifecycle commands (install, update, backup, uninstall), and an extensio
 ## Documentation
 
 - [docs/README.md](docs/README.md) — **Full documentation index** (start here)
-- [BUILD-ON-ODS-SERVER.md](docs/BUILD-ON-ODS-SERVER.md) — Forking, custom editions, extension templates, and downstream validation
+- [BUILD-ON-ODS-SERVER.md](docs/development/BUILD-ON-ODS-SERVER.md) — Forking, custom editions, extension templates, and downstream validation
 - [QUICKSTART.md](QUICKSTART.md) — Detailed setup guide
-- [HEADLESS-SETUP.md](docs/HEADLESS-SETUP.md) — QR onboarding, first-boot setup, AP mode, mDNS, and local agent access
+- [HEADLESS-SETUP.md](docs/setup/HEADLESS-SETUP.md) — QR onboarding, first-boot setup, AP mode, mDNS, and local agent access
 - [MODEL-MANAGEMENT.md](docs/MODEL-MANAGEMENT.md) — Curated and Hugging Face GGUF discovery, verified imports, switching, and recovery
-- [HARDWARE-GUIDE.md](docs/HARDWARE-GUIDE.md) — What to buy
-- [EXTENSIONS.md](docs/EXTENSIONS.md) — Add services, manifests, dashboard plugins
-- [INSTALLER-ARCHITECTURE.md](docs/INSTALLER-ARCHITECTURE.md) — Modding the installer
+- [HARDWARE-GUIDE.md](docs/setup/HARDWARE-GUIDE.md) — Memory, disk and platform requirements
+- [EXTENSIONS.md](docs/development/EXTENSIONS.md) — Add services, manifests, dashboard plugins
+- [INSTALLER-ARCHITECTURE.md](docs/architecture/INSTALLER-ARCHITECTURE.md) — Modding the installer
 - [INTEGRATION-GUIDE.md](docs/INTEGRATION-GUIDE.md) — Connect your apps
 - [SECURITY.md](SECURITY.md) — Security best practices
 - [CHANGELOG.md](CHANGELOG.md) — Version history

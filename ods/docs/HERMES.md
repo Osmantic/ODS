@@ -176,16 +176,12 @@ docker manifest inspect nousresearch/hermes-agent:<new-tag> >/dev/null
 #    migration in this file's "Bump history" section below.
 ```
 
-## Roadmap (deferred from v1)
+<a id="roadmap-deferred-from-v1"></a>
 
-These were in the original integration plan but cut once we discovered Hermes ships a complete browser surface:
+## Historical integration notes
 
-- **mDNS announcement** — register `hermes.<device>.local` in the ODS mDNS announcer. ✅ shipped as [#1167](https://github.com/Osmantic/ODS/pull/1167) (stacked on [#1152](https://github.com/Osmantic/ODS/pull/1152)).
-- **Magic-link SSO** — optional magic-link cookie gating (`HERMES_REQUIRE_OWNER_CARD=true`) controls access to Hermes via the new `hermes-proxy` Caddy sidecar. ✅ shipped — see [docs/HERMES-SSO.md](HERMES-SSO.md). Known limitation: single shared Hermes for all users; real per-user isolation would require per-user containers.
-- **APE policy integration** — route Hermes's tool calls through APE for allow/deny + audit. APE is already in the stack; needs a small adapter inside or in front of Hermes.
-- **Voice in/out from ODS's whisper + kokoro** — Hermes has its own audio pipeline (the image bundles ffmpeg + playwright); verify whether it already proxies to local TTS/STT services or whether we need to wire that ourselves.
-- **ODS-side status panel** — surface Hermes's session count + skill inventory in the ODS dashboard. Lower priority since Hermes has its own `AnalyticsPage`.
-- **Per-user Hermes containers** — if true multi-user becomes a felt need, spawn one Hermes per magic-link target_username and have the proxy route based on the redeemed identity. See [docs/HERMES-SSO.md](HERMES-SSO.md#future-option-b--per-user-hermes).
+The [original integration notes](history/plans/HERMES-INTEGRATION.md#original-integration-notes)
+retain earlier shipped/deferred decisions. Current setup and limits are documented here.
 
 ## Troubleshooting
 

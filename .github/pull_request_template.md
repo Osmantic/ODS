@@ -37,7 +37,7 @@ Stable hotfix reason:
 
 ## Risk And Validation
 
-<!-- Use ods/docs/HIGH_RISK_CHANGE_MAP.md to pick the right level. -->
+<!-- Use ods/docs/development/HIGH_RISK_CHANGE_MAP.md to pick the right level. -->
 
 - Risk level: <!-- Low / Medium / High -->
 - Validation run:

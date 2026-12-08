@@ -58,6 +58,6 @@ pending**; no administrator, note, browser session or synchronization job was
 created during preparation.
 
 - [Versioned source](https://github.com/silverbulletmd/silverbullet/tree/2.11.0)
-- [Docker installation](https://silverbullet.md/Install/Docker)
+- [Docker installation](https://docs.silverbullet.md/Administration/Server/Docker)
 - [Account and space setup](https://github.com/silverbulletmd/silverbullet/blob/2.11.0/docs/Dashboard.md)
 - [Authentication](https://github.com/silverbulletmd/silverbullet/blob/2.11.0/docs/Authentication.md)

@@ -39,10 +39,12 @@ or prevent subsequent sandbox work, and it grants no host-command or remote
 transfer authority. Explicit byte-for-byte requests retain their source and
 digest binding.
 
-The paired Pixel source candidate is tracked in
-[Pixel PR #240](https://github.com/Osmantic/Pixel/pull/240). Source and disposable
-runtime tests do not establish installed chat or fresh-install acceptance. Keep
-[ODS PR #3385](https://github.com/Osmantic/ODS/pull/3385) open until user acceptance.
+The distributed implementation is in the [bundled Pixel source](../../../vendor/pixel/).
+The [bundle verifier](../../../scripts/verify-pixel-bundle.py) defines its exact
+source identity. [ODS PR #3385](https://github.com/Osmantic/ODS/pull/3385) merged
+on 2026-09-24. Source and disposable runtime checks do not establish installed chat or fresh-install
+acceptance; use the [Portal acceptance contract](../../../docs/portal/PORTAL-REGRESSION-ACCEPTANCE.md)
+for those journeys.
 
 ## Attribution
 
