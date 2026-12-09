@@ -1249,6 +1249,27 @@ else
     show_phase 1 6 "PREFLIGHT CHECKS" "30 seconds"
 fi
 
+_macos_check_pixel_owner_username() {
+    [[ "${ENABLE_PIXEL:-true}" == "true" ]] || return 0
+    local owner="${INSTALL_USER:-${SUDO_USER:-${USER:-$(id -un 2>/dev/null || true)}}}"
+    [[ -n "$owner" ]] || return 0
+    local owner_ok=false
+    if (
+        LC_ALL=C
+        local _pixel_owner_re='^[a-z_][a-z0-9_-]{0,31}$'
+        [[ "$owner" != root && "$owner" =~ $_pixel_owner_re ]]
+    ); then
+        owner_ok=true
+    fi
+    if [[ "$owner_ok" != true ]]; then
+        ai_err "Username '${owner}' is not valid for native Pixel services."
+        ai_err "Pixel requires a non-root short username matching ^[a-z_][a-z0-9_-]{0,31}\$ (lowercase a-z, digits 0-9, _ or -, starting with a-z or _, max 32 chars; no uppercase letters, dots, or spaces)."
+        ai "Run as a matching lowercase macOS account, or re-run with --no-pixel."
+        exit 1
+    fi
+}
+_macos_check_pixel_owner_username
+
 # macOS version
 get_macos_version
 info_box "macOS:" "${MACOS_NAME} ${MACOS_VERSION} (${MACOS_BUILD})"

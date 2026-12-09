@@ -24,6 +24,47 @@ if [[ $EUID -eq 0 ]]; then
     error "Do not run as root. Run as a regular user; ODS uses sudo only for host setup steps when it is available."
 fi
 
+# Pixel systemd/service unit writers strictly require a lowercase POSIX owner
+# username matching ^[a-z_][a-z0-9_-]{0,31}$. Fail early in preflight rather
+# than after image builds and runtime downloads when Pixel is enabled.
+_phase01_check_pixel_owner_username() {
+    [[ "${ENABLE_PIXEL:-true}" != "false" ]] || return 0
+    [[ "${PIXEL_AGENT_MODE:-}" != "disabled" && "${PIXEL_AGENT_MODE:-}" != "hermes" ]] || return 0
+    if declare -F ods_pixel_resolve_enablement >/dev/null 2>&1; then
+        local _resolved_pixel_mode=""
+        _resolved_pixel_mode="$(ods_pixel_resolve_enablement "${ENABLE_PIXEL:-auto}" 2>/dev/null || true)"
+        [[ "$_resolved_pixel_mode" != "hermes" ]] || return 0
+    fi
+
+    local owner="${PIXEL_SERVICE_USER:-${INSTALL_USER:-${SUDO_USER:-${USER:-$(id -un 2>/dev/null || true)}}}}"
+    [[ -n "$owner" && "$owner" != root ]] || return 0
+
+    local owner_ok=false
+    if declare -F ods_pixel_valid_owner_username >/dev/null 2>&1; then
+        ods_pixel_valid_owner_username "$owner" && owner_ok=true
+    elif (
+        LC_ALL=C
+        local _pixel_owner_re='^[a-z_][a-z0-9_-]{0,31}$'
+        [[ "$owner" =~ $_pixel_owner_re ]]
+    ); then
+        owner_ok=true
+    fi
+    if [[ "$owner_ok" != true ]]; then
+        error "Username '${owner}' is not valid for Pixel host services.
+
+Pixel requires a Linux/WSL username matching ^[a-z_][a-z0-9_-]{0,31}\$:
+  - starts with a lowercase letter (a-z) or underscore (_)
+  - contains only lowercase letters (a-z), digits (0-9), '_' or '-'
+  - maximum 32 characters (no uppercase letters, dots, or spaces)
+
+On WSL, create a lowercase user and set it as default in /etc/wsl.conf:
+  adduser <lowercase_name> && usermod -aG sudo <lowercase_name>
+  printf '[user]\ndefault=%s\n' '<lowercase_name>' >> /etc/wsl.conf
+Then terminate WSL ('wsl --terminate <Distro>'), re-run as that user, or re-run with --no-pixel."
+    fi
+}
+_phase01_check_pixel_owner_username
+
 # OS check
 if [[ ! -f /etc/os-release ]]; then
     error "Unsupported OS. This installer requires Linux."
