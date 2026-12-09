@@ -1059,7 +1059,7 @@ if [[ "$INTERACTIVE" == "true" ]]; then
     [[ "${LLM_BACKEND:-}" != "vllm" ]] || _shown_model="${VLLM_SERVED_MODEL:-$LLM_MODEL} (vLLM)"
     if [[ -n "${EXTERNAL_LLM_URL:-}" ]]; then
         # The API serves the model; the local pick is not downloaded.
-        _shown_model="${EXTERNAL_LLM_MODEL:-the API's model} (API)"
+        _shown_model="${EXTERNAL_LLM_MODEL:-the API default} (API)"
         SPEED_EST="depends on the API"
         USERS_EST="depends on the API"
     elif [[ "$TIER" == "CLOUD" ]]; then
@@ -1074,7 +1074,7 @@ if [[ "$INTERACTIVE" == "true" ]]; then
 else
     success "Configuration: Tier $TIER ($TIER_NAME)"
     if [[ -n "${EXTERNAL_LLM_URL:-}" ]]; then
-        log "  Model: ${EXTERNAL_LLM_MODEL:-the API's model}, served by ${EXTERNAL_LLM_URL}"
+        log "  Model: ${EXTERNAL_LLM_MODEL:-the API default}, served by ${EXTERNAL_LLM_URL}"
     else
         [[ "${LLM_BACKEND:-}" != "vllm" ]] || log "  Engine: vLLM on GPU ${VLLM_GPU_UUID}"
         log "  Model: $LLM_MODEL"
