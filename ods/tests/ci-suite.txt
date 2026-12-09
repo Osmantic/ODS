@@ -356,6 +356,7 @@ tests/test-cli-update-model-lifecycle.sh
 tests/test-summary-quick-commands.sh
 tests/test_dashboard_env_custody.py
 tests/test_cli_preset_name_validation.py
+tests/test-pixel-owner-username-preflight.sh
 tests/performance/test_probe.py
 tests/performance/test_compare.py
 tests/performance/test_telemetry.py
