@@ -13,3 +13,4 @@ These are earlier design proposals, work plans and acceptance requirements. Thei
 | [ODS OSS Launch Checklist](OSS-LAUNCH-CHECKLIST.md) | This section |
 | [Pixel enhancement priorities for ODS](ENHANCEMENT-PRIORITIES.md) | This section |
 | [Service Manifest v2 Plan](SERVICE_MANIFEST_V2_PLAN.md) | This section |
+| [Windows native app plan (no Docker or WSL)](WINDOWS-NATIVE-PLAN.md) | This section |
