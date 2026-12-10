@@ -5,7 +5,7 @@ on:
       - 'ods/extensions/services/pixel-edge/**'
       - '.github/workflows/test-pixel-transition-state.yml'
   push:
-    branches: [main, public-beta]
+    branches: [main]
     paths:
       - 'ods/extensions/services/pixel-edge/**'
       - '.github/workflows/test-pixel-transition-state.yml'

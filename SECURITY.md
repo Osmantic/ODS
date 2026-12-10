@@ -41,8 +41,8 @@ installation, follow
 Tagged releases are point-in-time source snapshots; check the
 [security advisories](https://github.com/Osmantic/ODS/security/advisories) and
 [`ods/CHANGELOG.md`](ods/CHANGELOG.md) before pinning one. For release
-confidence, see [Release Validation](ods/docs/RELEASE_VALIDATION.md) and the
-[Validation Matrix](ods/docs/VALIDATION-MATRIX.md).
+confidence, see [Release Validation](ods/docs/releases/RELEASE_VALIDATION.md) and the
+[Validation Matrix](ods/docs/releases/VALIDATION-MATRIX.md).
 
 ## Public Exposure
 

@@ -1,6 +1,6 @@
 name: Windows native
 
-# ODS as a native Windows app: no Docker, no WSL. See ods/docs/WINDOWS-NATIVE-PLAN.md.
+# ODS as a native Windows app: no Docker, no WSL. See ods/docs/history/plans/WINDOWS-NATIVE-PLAN.md.
 on:
   pull_request:
     paths:

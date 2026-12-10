@@ -2,8 +2,7 @@
 
 Frequently asked questions about installing, running, and troubleshooting ODS.
 
-> **Also see:** [`docs/FAQ.md`](docs/FAQ.md) for hardware sizing and how ODS
-> compares with other local AI tools.
+> **Also see:** [`docs/FAQ.md`](docs/FAQ.md) for hardware sizing and reuse of an existing model server.
 
 ---
 
@@ -15,19 +14,20 @@ ODS installs a local AI stack on your own hardware:
 - a local model server (llama.cpp's `llama-server`: in a container on Linux,
   natively with Metal on macOS, and as `llama-server.exe` for AMD GPUs on
   Windows) running a model the installer picks from its catalog for your
-  hardware;
+  hardware; eligible native Linux NVIDIA hosts can instead use the managed
+  [vLLM engine](docs/setup/VLLM-SETUP.md);
 - the ODS Dashboard (http://localhost:3001), with the Portal chat agent on
-  qualified Linux hosts and the Models page for downloading and switching
+  qualified Linux/WSL2 hosts and native macOS, and the Models page for downloading and switching
   models;
 - Open WebUI (http://localhost:3000) as the chat UI on hosts without Portal.
 
 The default **Core Only** install is deliberately small. **Full Stack** (or
-`ods enable <service>` later) adds voice (Whisper speech-to-text through
+`ods enable <service>` followed by `ods start <service>` later) adds voice (Whisper speech-to-text through
 Speaches, Kokoro text-to-speech), n8n workflows, RAG (Qdrant and embeddings),
-Privacy Shield, LiteLLM, Hermes, ComfyUI and more.
+Privacy Shield, Hermes, ComfyUI and more. LiteLLM is part of Core.
 
 ### What are the minimum requirements?
-The installer checks free disk space (a blocker) and recommends RAM (a warning)
+The Linux preflight checks free disk space (a blocker) and recommends RAM (a warning)
 for your hardware tier, and it needs room for the chosen model plus 15 GB:
 
 | Hardware (GPU memory) | Free disk | Recommended RAM |
@@ -43,8 +43,9 @@ Linux (Ubuntu, Debian, Fedora/RHEL, Arch and openSUSE families), Apple Silicon
 Macs with Docker Desktop, and Windows with WSL2 and Docker Desktop are
 supported; on most Linux distributions the installer installs Docker for you. See the
 [Support Matrix](docs/SUPPORT-MATRIX.md) for what is validated on each
-platform. The Portal agent needs Ubuntu 24.04/26.04 or Debian 12 with systemd;
-on other Linux hosts, choose Full Stack (or pass `--all` or `--hermes`) to get the
+platform. The Linux/WSL2 Portal agent needs Ubuntu 24.04/26.04 or Debian 12 with systemd;
+Apple Silicon uses the native Pixel installer path.
+On other Linux hosts, choose Full Stack (or pass `--all` or `--hermes`) to get the
 Hermes agent, which Core Only leaves off.
 
 ### Do I need an internet connection?
@@ -55,25 +56,21 @@ features (web search, update checks, cloud providers) use the network; see
 the next answer.
 
 ### Is my data private?
-Inference, chat history, voice processing and your documents stay on your
-hardware, and ODS does not collect telemetry. Bundled services run with their
-own usage telemetry and update checks turned off. By default ODS reaches the
-internet only to:
-- download models and container images, at install time and when you add models;
-- check GitHub for new ODS releases (set `DISABLE_UPDATE_CHECK=true` in `.env` to stop it);
-- run web searches the Portal agent makes for you, through its search provider.
-  Fresh Pixel installs use OpenClaw's keyless Parallel search; set
-  `PIXEL_WEB_SEARCH_PROVIDER=searxng` in `.env` before installing (or re-run the
-  installer) to use the bundled local SearXNG instead.
+ODS is local-first and does not add telemetry. Local inference and enabled local
+processing stay on the machine. Cloud/hybrid providers and external integrations
+send the requests you route to them to their configured destinations.
 
-Optional features such as cloud mode, remote model providers, the OpenCode web
-UI's search, and n8n templates contact their own services when you turn them on.
-The optional Privacy Shield redacts PII from requests you route through it.
+Installation and updates download code, images and models. Portal search uses a
+network provider; fresh Pixel installs use keyless Parallel search. Optional
+connectors, workflows and remote models have their own network and privacy
+boundaries. Privacy Shield redacts requests routed through it, not all traffic.
+See [Privacy and security](../README.md#privacy-and-security).
 
 ### How much does it cost?
-ODS is free and open source. Original ODS code is Apache-2.0; some bundled
-components have their own licenses (see [Licensing](LICENSING.md)). You pay
-only for your hardware and its electricity.
+Original ODS code is Apache-2.0. Bundled Pixel source has an ODS-only use and
+distribution grant, and other components and models retain their own terms;
+see [Licensing](LICENSING.md). Local use needs hardware and electricity. Opt-in
+cloud providers or external services may charge separately.
 
 ---
 
@@ -93,10 +90,10 @@ Run it with Bash from the `ods` folder: `bash install.sh`. Do not run the
 installer as root or with `sudo`; it asks for `sudo` itself when it needs it.
 
 ### The installer seems stuck while downloading a model
-Large models take a while. Downloads resume if interrupted, and the full model
-downloads in the background after the bootstrap model is running (see the next
-question), so you can use ODS meanwhile. Progress is in
-`~/ods/logs/model-upgrade.log`.
+Large downloads take time. Eligible llama.cpp installs start a small bootstrap
+model first; background progress appears in `~/ods/logs/model-upgrade.log`.
+That path is skipped for an existing target, offline/cloud mode, vLLM and
+host-native Windows inference; those installs do not have the same upgrade log.
 
 ### Bootstrap mode started but I want the full model now
 ODS starts with a small Qwen3.5 2B model (about 1.3 GB) so you can chat right
@@ -116,9 +113,10 @@ use. On Windows, use `-NoBootstrap`.
 ### How do I switch to a different model?
 Use Dashboard → Models: download a catalog model (or import a GGUF from Hugging
 Face), choose a context size, and load it. If the new model fails its health
-check, ODS restores the previous one automatically.
+check, ODS can restore the previous state when ownership and failure are proved.
+Uncertain activation remains pending for recovery rather than forcing rollback.
 
-On Linux and WSL, `ods model current` shows the active model, and
+On Linux and WSL, `ods model current` shows the configured model from `.env`, and
 `ods model swap <tier>` switches to that tier's default model if it is already
 downloaded. See [Model Management](docs/MODEL-MANAGEMENT.md).
 
@@ -132,7 +130,7 @@ apply it with `ods restart llama-server`.
 The installer measures your GPU memory (or system RAM) and picks a model and
 context size from its catalog; the
 [hardware table in the README](../README.md#hardware-auto-detection) shows the
-current picks. Dashboard → Models lists every catalog model with a memory
+catalog targets rather than guaranteed picks. Dashboard → Models lists every catalog model with a memory
 estimate, so you can choose a different one.
 
 ### NVIDIA GPU not detected
@@ -179,14 +177,14 @@ http://localhost:3001 (its API listens on 3002); Open WebUI, if installed, is
 http://localhost:3000. Restart with `ods restart`.
 
 ### How do I uninstall?
-**Linux/macOS:**
+**Linux/macOS, or inside Ubuntu on Windows/WSL:**
 
 ```bash
 cd ~/ods
 ./ods-uninstall.sh --force
 ```
 
-**Windows:**
+**Legacy native Windows only:**
 
 ```powershell
 $installDir = "$env:USERPROFILE\ods"
@@ -196,7 +194,7 @@ cd $installDir
 
 These use ODS's saved compose stack when available, remove the matching containers and volumes, and then remove the install directory. Use `--keep-data` or `--keep-models` if you want to preserve local state.
 
-`--keep-data` keeps only the `data` folder inside the install directory. It still deletes `.env` (your settings and generated secrets) and `config/`, and on Linux and macOS the backups in `~/.ods`. If you plan to reinstall over the kept data, copy those somewhere safe first and put `.env` back before running the installer; without it, the installer generates new secrets.
+On the shell uninstall path, `--keep-data` keeps `data/`, `.backups/`, `presets/`, owned Docker volumes and update snapshots in `~/.ods`. It still deletes `.env` (your settings and generated secrets) and `config/`. If you plan to reinstall over the kept data, copy those somewhere safe first and put `.env` back before running the installer; without it, the installer generates new secrets.
 
 On Windows, if the runtime folder is partial and `.\ods.ps1` is missing, run the cleanup from a source checkout:
 
@@ -259,7 +257,8 @@ agent nodes that can use your local model.
 ### Can I send requests to cloud APIs?
 Yes, optionally. Add `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` to `.env`, run
 `ods mode cloud` (or `ods mode hybrid`), then `ods restart`; LiteLLM then routes
-requests to your provider.
+requests to your provider. Managed vLLM remains local-only, and external-model
+routes must be changed through the installer; see [Mode Switch](docs/MODE-SWITCH.md).
 
 To strip personal data from requests first, enable Privacy Shield
 (`ods enable privacy-shield`, then `ods start privacy-shield`) and send
@@ -269,7 +268,8 @@ OpenAI-style requests to `http://localhost:8085/chat/completions` with
 
 ### How do I use voice features?
 Voice is optional: choose Full Stack or `--voice` when installing, or run
-`ods enable whisper` and `ods enable tts`. Talk to ODS at
+`ods enable whisper` and `ods enable tts`, followed by `ods start whisper` and
+`ods start tts`. ODS Talk also needs an eligible agent/model route. Open it at
 http://localhost:3001/talk (ODS Talk), or use Open WebUI's voice mode if it is
 installed.
 
@@ -406,19 +406,13 @@ installs, ordinary backups refuse to run because they can't capture Portal's
 state; `ods backup -t config` still works.
 
 ### How do I update ODS?
-`ods update` refreshes the container images and recreates the containers; it
-does not change ODS code. To get new ODS code, including security fixes:
 
-```bash
-ods backup
-git clone --depth 1 https://github.com/Osmantic/ODS.git ~/ods-update
-cd ~/ods-update/ods && ./install.sh
-```
-
-This updates `~/ods` in place and keeps `.env` and `data/`. Don't use `--force`
-or uninstall and reinstall to update. `~/ods` is not a git checkout, so
-`git pull` there does nothing. See
-[Updating an existing installation](SECURITY.md#updating-an-existing-installation).
+`ods update` refreshes service images; it does not fetch newer ODS source.
+Use [Source Updates](docs/operations/SOURCE-UPDATES.md) and
+[the security-update instructions](SECURITY.md#updating-an-existing-installation)
+for the path appropriate to your installation. Managed native Pixel and
+source-built stacks have additional preservation/recovery requirements; a
+blanket reinstall or configuration rollback is not a complete native update.
 
 ### Where is the data stored?
 In folders under `~/ods/data/` rather than Docker volumes: for example n8n's
@@ -445,8 +439,8 @@ All ports bind to 127.0.0.1 unless you enable LAN access.
 | 3011 | Dashboard from other devices (sign-in required; LAN mode only) |
 | 3002 | Dashboard API |
 | 3000 | Open WebUI (when installed) |
-| 11434 | Model server API (llama-server; 8080 for native llama-server on macOS) |
-| 4000 | LiteLLM (when enabled) |
+| 11434 | Linux container llama-server; native endpoints differ and vLLM has no host port |
+| 4000 | Authenticated LiteLLM gateway |
 | 8085 | Privacy Shield (when enabled) |
 | 5678 | n8n (when enabled) |
 | 9000 | Whisper speech-to-text (when enabled) |
@@ -467,7 +461,7 @@ Set the service's `*_PORT` variable in `~/ods/.env` (for example
 - Main README: [`README.md`](../README.md)
 - Product overview: [`ods/README.md`](README.md)
 - Security: [`SECURITY.md`](SECURITY.md)
-- Installer architecture: [`docs/INSTALLER-ARCHITECTURE.md`](docs/INSTALLER-ARCHITECTURE.md)
+- Installer architecture: [`docs/INSTALLER-ARCHITECTURE.md`](docs/architecture/INSTALLER-ARCHITECTURE.md)
 
 ### Community
 - Questions: [GitHub Discussions](https://github.com/Osmantic/ODS/discussions)
@@ -484,4 +478,4 @@ cd ~/ods
 scripts/ods-support-bundle.sh
 ```
 
-See [Support Bundle](docs/SUPPORT-BUNDLE.md) for what it contains.
+See [Support Bundle](docs/operations/SUPPORT-BUNDLE.md) for what it contains.

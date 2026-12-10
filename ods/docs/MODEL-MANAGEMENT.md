@@ -1,7 +1,10 @@
 # Model Management
 
-ODS runs local language models as GGUF files from `data/models/` or an
-installer-registered model store. Windows AMD with Portal in WSL uses the
+This guide covers the managed llama.cpp engine, which loads GGUF files from
+`data/models/` or an installer-registered model store. Eligible native Linux
+NVIDIA installs can instead use the managed [vLLM engine](setup/VLLM-SETUP.md), which
+loads catalog snapshot directories. GGUF import and tier-swap instructions below
+do not describe vLLM engine/model changes. Windows AMD with Portal in WSL uses the
 Windows model store described below.
 The recommended path is the Dashboard Models page. Manual model swaps are also
 available for headless maintenance and advanced operator workflows.
@@ -65,7 +68,7 @@ A task without a WSL installation binding does not gain control from an update
 alone. Rerun the current Windows installer with the same distribution and
 runtime directory to register it; a task that ran Lemonade Server moves to
 llama.cpp in the same run (see
-[AMD GPUs now run on llama.cpp](MIGRATION-LEMONADE-TO-LLAMACPP.md)). If
+[AMD GPUs now run on llama.cpp](operations/MIGRATION-LEMONADE-TO-LLAMACPP.md)). If
 ownership cannot be verified, the controls remain unavailable. Do not manually
 edit the binding or startup plan.
 
@@ -112,6 +115,12 @@ reports, before anything is downloaded:
 - **Disk space.** An import is refused before it starts when the model store
   would keep less than 2 GB or 5% of its drive, whichever is larger.
 
+These checks never block on missing information: when Hugging Face does not
+answer (for example a rate limit), the dialog says which checks could not run
+and the import stays available. Each header read counts as one download in
+the repository's Hugging Face statistics, so ODS reads one file per repository
+you open and nothing for search results.
+
 #### Vision models
 
 A repository that ships a vision projector (an `mmproj` GGUF) beside its
@@ -141,11 +150,7 @@ long as the projector file is still beside the weights, but it clears this
 setting: Portal asks before sending images again until your next switch on
 the Models page reads the projector back.
 
-These checks never block on missing information: when Hugging Face does not
-answer (for example a rate limit), the dialog says which checks could not run
-and the import stays available. Each header read counts as one download in
-the repository's Hugging Face statistics, so ODS reads one file per repository
-you open and nothing for search results.
+#### Context metadata and Hub credentials
 
 ODS requests the Hub's parsed GGUF metadata together with the repository and
 uses its declared context window when available. The selected file's own
@@ -166,6 +171,8 @@ Credentials**. A stored token is shown only as a masked placeholder; leaving
 the field blank preserves the existing value. Saving a replacement does not
 restart the stack because dashboard-api and the host agent read the mounted
 `.env` when each Hub request or fallback download starts.
+
+#### Download recovery and retained imports
 
 Cancelling a download stops the active transfer and removes job-only temporary
 files. Any previously verified shards remain available for a later retry. A
@@ -194,6 +201,8 @@ without changing the live agent behind the operator's back. Use
 `./install.sh --reselect-model` only when you intentionally want the installer
 to replace the active local model with its current recommendation. Missing,
 incomplete, non-local, or catalog-mismatched state is never adopted.
+
+### Activation and recovery
 
 When a catalog model is loaded, ODS updates the active GGUF settings
 and restarts the local inference service so OpenAI-compatible clients use the
@@ -505,7 +514,7 @@ unsupported custom models, and verify every affected consumer afterward.
 
 New or updated LLM apps should avoid direct model coupling. The swap-safe
 extension contract is documented in
-[SWAP-SAFE-EXTENSIONS.md](SWAP-SAFE-EXTENSIONS.md): route through
+[SWAP-SAFE-EXTENSIONS.md](development/SWAP-SAFE-EXTENSIONS.md): route through
 `http://litellm:4000/v1`, use model `ods/current`, and declare `service.llm`
 when the app needs a context floor, dynamic refresh, or post-swap probe.
 
@@ -548,7 +557,9 @@ Hermes requires at least a 64K context window. Installer bootstrap mode uses
 `65536` for the fast-start model, then switches `.env`, llama-server, and
 Hermes config to the model selector's chosen full-model context when the
 background download completes. Larger tiers may use `131072`; constrained tiers
-can remain at a smaller selected context.
+can remain at a smaller selected context, with ODS Talk unavailable when the
+Hermes floor cannot fit. The installer does not raise context beyond the fit
+check merely because Hermes is selected.
 
 ## Manual: Download a Catalog Model
 
@@ -678,19 +689,7 @@ From inside a Docker container, the inference endpoint is:
 http://llama-server:8080/v1
 ```
 
-For release or harness validation, do not stop at server identity. A valid
-model-management pass proves the full verb chain for the selected tier:
-
-- release tier: a six-model matrix per host, with download, load, app use,
-  restore, and cleanup evidence for each planned target;
-- smoke tier: one complete verb chain through one planned test model;
-- app probes: every enabled LLM consumer discovered from manifests or known
-  routing config is probed after the swap;
-- Open WebUI: an auth wall, missing admin credential, or HTTP 401 is not a
-  passing probe. Provision an admin/API credential for the lane, or mark the
-  probe red/deferred with the reason visible in the report;
-- agent gates: context and capability floors for Hermes-style agents remain
-  visible before selection and are rechecked after load.
+Release maintainers should use the [model-management acceptance gate](releases/VALIDATION-MATRIX.md#model-management-acceptance).
 
 ## Troubleshooting
 

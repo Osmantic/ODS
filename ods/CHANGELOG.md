@@ -307,6 +307,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a long line of spaces.
 
 ### Changed
+- Elf of Doom's bosses each bring their own threat, and the endless loops
+  grow in a new way. A spider's web now also stops Shasan shooting for as long
+  as it slows him, shown as silk wrapped around him. Xath-Rokka, the Dread
+  Weaver, spits four webs in a wide fan. The two trolls regenerate 1% of their
+  health a second, and once enraged they regenerate 2%, move faster and swing
+  more often. Rukhmak has 35% more health and calls his reinforcements twice
+  as often as the other bosses, in waves half again as large that each heal
+  him a third of his health. The Hollow Crown spits the four-web fan and
+  turns into
+  a light-blue ghost a few times a minute, untouchable and regenerating while
+  it lasts. Each new loop adds 25% more enemies (up to four times the first
+  loop's count), 35% more enemy health (100% once the count stops growing),
+  15% more damage, 10% more speed (up to 50% in all) and doubles boss health.
+  The boss name and bar no longer cover the arrow counter when a realm's title
+  wraps onto two lines. Portal made the changes, running Qwen3.8-Flash-Next on
+  local hardware; the game files are exactly the ones
+  https://odsspark.com/game/ serves. An install that already has
+  `Playground/elf-of-doom` keeps its own copy.
 - Elf of Doom stays fast in big fights and long sessions, and leveling slows
   down deep into the endless loop. Enemies and floor pickups are drawn from
   pictures baked once instead of being redrawn shape by shape every frame, so
@@ -424,7 +442,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   installs. ODS never uninstalls or reconfigures a Lemonade Server installed
   on your computer. Upgrades keep the model files and, on Linux and in the
   Windows Portal, the selected model and its context;
-  [AMD GPUs now run on llama.cpp](docs/MIGRATION-LEMONADE-TO-LLAMACPP.md)
+  [AMD GPUs now run on llama.cpp](docs/operations/MIGRATION-LEMONADE-TO-LLAMACPP.md)
   explains what an upgrade does and how to remove what is left.
   - Linux: the `llama-server` service runs the official
     `ghcr.io/ggml-org/llama.cpp:server-vulkan-b9014` image, pinned by digest,
@@ -675,7 +693,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   next save. `session-manager.sh` still runs on whatever timer or cron job
   you give it.
 - Lemonade Server support is removed; AMD GPUs run on llama.cpp (see Changed
-  and [AMD GPUs now run on llama.cpp](docs/MIGRATION-LEMONADE-TO-LLAMACPP.md)).
+  and [AMD GPUs now run on llama.cpp](docs/operations/MIGRATION-LEMONADE-TO-LLAMACPP.md)).
   - Linux: the locally built `ods-lemonade-server` image
     (`extensions/services/llama-server/Dockerfile.amd`,
     `lemonade-entrypoint.sh`), the external-Lemonade overlay
@@ -992,7 +1010,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [3.0.0] - 2026-09-24
 
 ODS V3 was published as `v3.0.0` on September 24, 2026. Full fleet
-qualification remains incomplete. See [V3 notes](docs/RELEASE_NOTES_3.0.0.md)
+qualification remains incomplete. See [V3 notes](docs/history/records/RELEASE_NOTES_3.0.0.md)
 for the immutable source commit and acceptance boundaries.
 
 ### Added
@@ -1041,7 +1059,7 @@ for the immutable source commit and acceptance boundaries.
 - V3 source publication does not establish full fleet acceptance. Pixel/Portal
   task quality, full model-switchboard qualification,
   and installed update/rollback/reboot acceptance remain incomplete. See the
-  [promotion record](docs/PUBLIC_BETA_PROMOTION_2026-09.md) for evidence and
+  [promotion record](docs/history/records/PUBLIC_BETA_PROMOTION_2026-09.md) for evidence and
   known limitations; source and CI passes do not imply full fleet acceptance.
 
 ## [2.6.0] - 2026-07-28

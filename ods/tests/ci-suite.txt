@@ -5,6 +5,7 @@
 # .github/scripts/list-unwired-tests.py --check fails CI for a test in none of them.
 
 tests/test-installer-dry-run-jq.sh
+tests/test-wsl-backing-disk.sh
 tests/test-phase06-gpu-env-rerun.py
 tests/test-inference-port-admission.sh
 tests/test-port-conflict-owner.sh
@@ -146,6 +147,8 @@ tests/test-macos-installer-log-safety.sh
 tests/test-macos-intel-preflight-blocker.sh
 tests/test-macos-lean-feature-selection.sh
 tests/test-macos-native-llama-port.sh
+tests/test-macos-native-llama-stale-pid.sh
+tests/test-macos-private-log-file.sh
 tests/test-macos-status-optional-opencode.sh
 tests/test-migrate-lemonade-install.py
 tests/test-model-integrity.sh
@@ -355,3 +358,9 @@ tests/test-cli-update-model-lifecycle.sh
 tests/test-summary-quick-commands.sh
 tests/test_dashboard_env_custody.py
 tests/test_cli_preset_name_validation.py
+tests/performance/test_probe.py
+tests/performance/test_compare.py
+tests/performance/test_telemetry.py
+tests/performance/test_engine_timings.py
+
+tests/performance/test_open_loop.py

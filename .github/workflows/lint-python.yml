@@ -2,9 +2,9 @@ name: Python Lint
 
 on:
   push:
-    branches: [main, public-beta]
+    branches: [main]
   pull_request:
-    branches: [main, public-beta]
+    branches: [main]
 
 permissions:
   contents: read

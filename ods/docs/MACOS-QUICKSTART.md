@@ -11,9 +11,9 @@
 ## Prerequisites
 
 - **Apple Silicon** Mac (M1, M2, M3, M4 or later)
-- **Docker Desktop** 4.20+ installed and running
+- **Docker Desktop** with Compose v2 installed and running
 - **16 GB+ unified memory** recommended (8 GB minimum)
-- **20 GB+ free disk space** (model + Docker images)
+- **Free disk for the selected model and Docker images**; large models require substantially more than 20 GB
 
 ---
 
@@ -37,7 +37,7 @@ installer intentionally stops instead of overwriting protected runtime state.
 The installer will:
 
 1. **Detect your chip** — identifies Apple Silicon variant and unified memory
-2. **Pick the right model** — selects optimal model size for your RAM
+2. **Pick the right model** — selects a catalog model and context that fit the memory policy
 3. **Download llama-server** — native macOS arm64 binary with Metal support
 4. **Download your model** — GGUF file sized for your hardware
 5. **Start Core Docker services** — chat UI, Dashboard, and LiteLLM gateway; search, workflows, voice, and other extras are opt-in
@@ -57,17 +57,19 @@ Perplexica and other selected search consumers also bring in SearXNG. Existing
 installations keep their previous default posture, and the native Pixel guard
 requires the managed update path for an already installed Portal.
 
-**Estimated time:** 5–15 minutes depending on download speed.
+Installation time depends on model downloads, image pulls and native runtime setup.
 
 ---
 
 ## Open the UI
 
-- **Chat UI:** http://localhost:3000
+- **Portal:** http://localhost:3001/pixel
+- **Open WebUI, when enabled:** http://localhost:3000
 - **Dashboard:** http://localhost:3001
 - **OpenCode (IDE, when selected):** http://localhost:3003
 
-The normal loopback-only install opens the Chat UI directly without an account.
+Fresh Core installs use Portal. Add `--with-webui` to install Open WebUI too.
+Loopback-only Open WebUI opens directly without an account.
 A network-bound or ODS proxy install keeps authentication enabled and prompts
 the first user to create the admin account.
 
@@ -81,19 +83,19 @@ macOS Host
   ├── Pixel gateway + managed host helpers (native)
   ├── OpenCode web IDE (optional native LaunchAgent)
   └── Docker Desktop
-        ├── Open WebUI (port 3000)
+        ├── Open WebUI (port 3000) [optional]
         ├── Dashboard (port 3001)
         ├── LiteLLM API Gateway (port 4000)
-        ├── n8n Workflows (port 5678)
-        ├── Qdrant Vector DB (port 6333)
-        ├── SearXNG Search (port 8888)
-        ├── Perplexica Deep Research (port 3004)
+        ├── n8n Workflows (port 5678) [optional]
+        ├── Qdrant Vector DB (port 6333) [optional]
+        ├── SearXNG Search (port 8888) [optional]
+        ├── Perplexica Deep Research (port 3004) [optional]
         ├── Pixel edge, ingress, sandbox and workspace preview
         ├── Hermes Agent + auth proxy (optional alternative)
-        ├── TEI Embeddings (port 8090)
-        ├── Whisper STT (port 9000)
-        ├── Kokoro TTS (port 8880)
-        └── Privacy Shield (port 8085)
+        ├── TEI Embeddings (port 8090) [optional]
+        ├── Whisper STT (port 9000) [optional]
+        ├── Kokoro TTS (port 8880) [optional]
+        └── Privacy Shield (port 8085) [optional]
 ```
 
 llama-server runs natively for full Metal GPU utilization. Docker containers reach it via `host.docker.internal:8080`.
@@ -120,26 +122,28 @@ in ODS. See [PIXEL.md](PIXEL.md) for eligibility and authority boundaries.
 
 ## Hardware Tiers
 
-The installer auto-selects the best model for your unified memory:
+The installer uses the [model catalog](../config/model-library.json) and the
+shared selector. For unified-memory hosts it budgets 55% of system RAM for
+inference, accounting for model weights, context and runtime overhead. Tier
+labels are inputs to selection, not fixed model/context promises.
 
-| Unified RAM | Tier | Model | Context |
-|-------------|------|-------|---------|
-| 8–24 GB | 1 | Qwen3.5 4B (Q4_K_M) | 16384 |
-| 32 GB | 2 | Qwen3.5 9B (Q4_K_M) | 32768 |
-| 48 GB | 3 | Qwen3 30B-A3B (MoE, Q4_K_M) | 32768 |
-| 64+ GB | 4 | Qwen3 30B-A3B (MoE, Q4_K_M) | 131072 |
+See the [catalog target table](../../README.md#hardware-and-model-selection)
+and [Model Management](MODEL-MANAGEMENT.md). macOS uses native llama.cpp/Metal;
+the managed Linux NVIDIA vLLM engine does not apply.
 
-When Hermes is enabled, the macOS installer enforces a 64K minimum for the active
-local context. If bootstrap mode is used, the first-run bootstrap model starts at
-64K so the agent is usable while the full model downloads; after the swap, the
-full model keeps the model selector's chosen context, which may be 128K on
-larger tiers.
+Hermes needs 64K. When selected, the installer checks that floor against fit,
+reselects when permitted, or retains the context that fits and reports ODS Talk
+unavailable. A background GGUF upgrade restores the selected full-model context.
 
-Override: `./install.sh --tier 3`
+Override detection only deliberately: `./install.sh --tier 3`.
 
 ---
 
 ## Troubleshooting
+
+For retained native Pixel activation that stopped at final health or protected
+activation, use the maintainer-assisted [initial-install recovery runbook](operations/MACOS-INITIAL-INSTALL-RECOVERY.md).
+
 
 | Issue | Fix |
 |-------|-----|
@@ -147,8 +151,8 @@ Override: `./install.sh --tier 3`
 | "Not Apple Silicon" | Intel Macs are not supported — Apple Silicon (arm64) required |
 | "Port in use" | Check for conflicting services: `lsof -i :8080` |
 | llama-server crashes | Check memory — your model may be too large for available RAM |
-| Docker services slow to start | First launch pulls images (~10 GB); subsequent starts are fast |
-| TEI embeddings container restarts | Normal on arm64 — runs via Rosetta 2 emulation, may need a minute |
+| Docker services slow to start | Inspect image pulls and service logs; optional services change download size |
+| Optional embeddings container restarts | Inspect its logs and image architecture; repeated restarts are not proof of readiness |
 
 ---
 
@@ -169,9 +173,11 @@ Override: `./install.sh --tier 3`
 
 ## Known Limitations
 
-- **ComfyUI (image generation)** is not available on macOS — requires NVIDIA GPU backend
-- **Dashboard GPU info** shows "Unknown" — macOS Metal is not detected by the Linux-based dashboard container
-- **TEI embeddings** runs under Rosetta 2 emulation (linux/amd64) — functional but slower than native
+- The bundled ComfyUI GPU overlays target Linux NVIDIA/AMD, not native Metal.
+- Unified memory is shared with macOS and Docker; nominal RAM is not all available
+  for model weights and context.
+- Hardware telemetry depends on available host data. The Dashboard API includes
+  an Apple GPU path; missing individual metrics do not mean Metal is unsupported.
 
 ---
 
@@ -183,4 +189,4 @@ Override: `./install.sh --tier 3`
 
 ---
 
-*Last updated: 2026-03-05*
+*Last reviewed against main: 2026-12-05*

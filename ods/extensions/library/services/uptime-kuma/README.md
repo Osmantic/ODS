@@ -39,4 +39,4 @@ Image metadata and versioned database setup/Docker sources were inspected. ODS s
 - [Project and MIT license](https://github.com/louislam/uptime-kuma/tree/2.5.5)
 - [Official image build](https://github.com/louislam/uptime-kuma/blob/2.5.5/docker/dockerfile)
 - [Database setup implementation](https://github.com/louislam/uptime-kuma/blob/2.5.5/server/setup-database.js)
-- [Official deployment instructions](https://github.com/louislam/uptime-kuma#how-to-install)
+- [Official deployment instructions](https://github.com/louislam/uptime-kuma#-how-to-install)

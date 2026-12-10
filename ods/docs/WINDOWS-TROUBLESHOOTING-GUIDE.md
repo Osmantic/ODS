@@ -1,635 +1,246 @@
 # Windows Troubleshooting Guide for ODS
 
-*For non-technical users installing ODS on Windows*
+This guide covers the recommended top-level `install.ps1` → Ubuntu/WSL2 path.
+Start with [Windows Quickstart](WINDOWS-QUICKSTART.md). The legacy native
+PowerShell installer and `ods.ps1` are a different path; identify the installation
+before using their diagnostics or cleanup commands.
 
----
+## Quick Fixes (Try These First)
 
-## ⚡ Quick Fixes (Try These First)
-
-| Problem | Quick Fix |
-|---------|-----------|
-| "Windows won't run the installer" | Open a normal PowerShell in the cloned repo and run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` |
-| "PowerShell won't run scripts" | Use the per-session execution policy bypass below |
-| "Docker not found" | Install Docker Desktop first |
-| "GPU not detected" | Update NVIDIA drivers |
-| "Installation hangs" | Check internet connection, wait 30 min for model download |
-| "Docker Desktop cannot bind-mount..." | Add `C:\Users\<you>\ods` to Docker Desktop -> Settings -> Resources -> File Sharing |
-| "Docker could not download alpine..." | Run `docker pull alpine:3.20`, then re-run the installer |
-
-Do not use "Run as administrator" for the ODS installer unless you
-are intentionally accepting admin-owned files under your user profile. The
-Windows preflight warns because `.opencode`, `.env`, and `data/` should normally
-belong to your regular account.
-
-### llama.cpp (`llama-server.exe`) fails during an AMD install
-
-Keep the ODS installer in a normal PowerShell session. On an AMD GPU, setup
-downloads the pinned llama.cpp Vulkan build into `%LOCALAPPDATA%\ODS\llama.cpp`
-for the current user and checks that it runs before it changes anything; it
-does not need an Administrator shell. When the check fails, setup stops with
-the reason:
-
-- **A DLL is missing (0xC0000135).** Install the Microsoft Visual C++
-  2015-2022 Redistributable (x64), for example with
-  `winget install Microsoft.VCRedist.2015+.x64`, then rerun the installer.
-- **Smart App Control or Windows Defender Application Control blocks it.**
-  The llama.cpp binaries are not signed; ODS pins them by SHA-256 instead.
-  Setup names the policy it found and never changes it (Windows Security >
-  App & browser control).
-- **No usable Vulkan device.** Update the AMD Adrenalin driver from
-  amd.com/support and restart Windows. A new install continues on the CPU
-  and says so; an existing install stops without changing anything.
-- **A llama.cpp file is missing or changed**, often after antivirus
-  quarantine. ODS checks every file against its SHA-256 before each start;
-  rerun the installer to restore it.
-
-llama-server's own output is in `llama-server.log`, under
-`%LOCALAPPDATA%\ODS\native-runtime` for the native installer and under
-`%LOCALAPPDATA%\ODS\lemonade\portal-runtime` for the Portal. Installs that ran
-Lemonade Server before move to llama.cpp on a rerun; see
-[AMD GPUs now run on llama.cpp](MIGRATION-LEMONADE-TO-LLAMACPP.md).
-
----
-
-## Docker Compose failed (during install or `ods.ps1`)
-
-If **`install-windows.ps1`** stops with **docker compose up failed**, or **`.\ods.ps1`** reports a compose error on **start / stop / restart / update**, the installer and CLI print a **COMPOSE FAILURE DIAGNOSTICS** block. Please save that entire block when asking for help (Discord, GitHub, etc.).
-
-What the diagnostics include (in order):
-
-1. **`docker version`** — confirms the Docker client can talk to the engine.
-2. **`docker info`** (first lines) — daemon state, WSL2, disk, etc.
-3. **`docker compose … config`** (last lines of output) — merged compose after variable substitution (uses `.env` when present). **This output can contain secret values** (API keys, tokens); redact before pasting into public GitHub issues. If there is a YAML merge or syntax error, it often appears here.
-4. **`docker compose … ps -a`** — which containers exist and their state.
-
-**Things to check on your machine before re-running:**
-
-- Docker Desktop is **running** (whale icon in the tray) and **WSL 2** is enabled for the engine (Settings → General).
-- Docker Desktop can pull the small bind-mount probe image: `docker pull alpine:3.20`.
-- Docker Desktop file sharing includes the **installed** ODS folder, usually `C:\Users\<you>\ods`, not just the cloned `ODS` source folder.
-- No other app is blocking the same **ports** as in `.env` (e.g. another stack using 3000, 8080, 11434).
-- Enough **disk space** for images and volumes.
-- If you edited compose files or added overrides, temporarily remove **`docker-compose.override.yml`** and try again.
-
-For GPU and WSL2-specific steps, see **WINDOWS-WSL2-GPU-GUIDE.md** in the same `docs` folder.
-
----
-
-## Generate a support report (`ods.ps1 report`)
-
-If install/runtime problems are hard to reproduce, generate a structured Windows report before opening an issue:
+Gather the failing stage before changing settings. In PowerShell:
 
 ```powershell
-.\ods\installers\windows\ods.ps1 report
+wsl --status
+wsl -l -v
+docker version
 ```
 
-This creates:
+In the selected Ubuntu distribution, from the installed ODS directory:
 
-- `artifacts/windows-report/report.json` (full diagnostics payload)
-- `artifacts/windows-report/report.txt` (human-readable summary)
+```bash
+cd ~/ods
+ods status
+ods doctor
+```
 
-The report includes platform/GPU basics, compose flags, `docker version`, `docker info`, `docker compose ... config`, `docker compose ... ps -a`, and key local health checks.
-
-**Privacy:** `docker compose config` in the bundle can interpolate values from `.env` (including API keys and other secrets). Open `report.json`, search for sensitive strings, and redact or replace them before attaching to **public** GitHub issues. Discord or private support channels may still need care if you paste large excerpts.
-
-Attach `report.json` to GitHub issues or Discord support threads after review.
-
----
+Replace `~/ods` with the actual runtime directory. A source checkout on a Windows
+drive does not contain the generated state of an installation in Ubuntu.
 
 ## Before You Start
 
-### What You Need
-
-**Required:**
-- Windows 10 (version 2004 or newer) OR Windows 11
-- NVIDIA graphics card (GPU) recommended (CPU-only works with smaller models)
-- 4GB+ system RAM (16GB+ recommended, 32GB ideal)
-- 15GB+ free disk space (50GB recommended)
-- Internet connection
-
-**Not Required (Common Confusion):**
-- ❌ You do NOT need Linux knowledge
-- ❌ You do NOT need to install CUDA
-- ❌ You do NOT need to buy anything extra
-
-### How Long Will This Take?
-
-| Step | Time |
-|------|------|
-| Install WSL2 | 5-10 minutes |
-| Install Docker Desktop | 5-10 minutes |
-| Run ODS installer | 5 minutes |
-| Download AI model (first time only) | 20-40 minutes |
-| **Total first time** | **45-60 minutes** |
-
-**The AI model downloads automatically.** This is the longest part. Be patient.
-
----
-
-## Step-by-Step Installation
-
-### Step 1: Check Your Windows Version
-
-1. Press `Windows key + R`
-2. Type `winver` and press Enter
-3. Look at the version number:
-   - **Windows 10:** Need version 2004 or higher (build 19041+)
-   - **Windows 11:** Any version works
-
-**If your Windows is too old:** Update Windows before continuing.
-
-### Step 2: Install WSL2 (Windows Subsystem for Linux)
-
-1. Right-click the Start button → Select "Windows PowerShell (Admin)" or "Terminal (Admin)"
-2. Type this command and press Enter:
-   ```powershell
-   wsl --install
-   ```
-3. Wait for installation to complete
-4. **Restart your computer** when prompted
-
-**Verify WSL2 worked:**
-1. Open PowerShell again
-2. Type: `wsl --status`
-3. You should see "Default Version: 2"
-
-**Common Problem:** "WSL already installed but wrong version"
-- Fix: `wsl --set-default-version 2`
-
-### Step 3: Install Docker Desktop
-
-1. Go to https://docker.com/products/docker-desktop
-2. Click "Download for Windows"
-3. Run the installer
-4. **Important:** When asked, check "Use WSL2 instead of Hyper-V"
-5. Finish installation and start Docker Desktop
-6. Wait for Docker Desktop to fully start (you'll see the whale icon in your system tray)
-
-**Verify Docker works:**
-1. Open PowerShell
-2. Type: `docker info`
-3. You should see information about Docker (not an error)
-
-### Step 4: Install NVIDIA Drivers
-
-1. Go to https://www.nvidia.com/drivers
-2. Click "Download"
-3. Run the installer with default options
-4. Restart your computer
-
-**Verify GPU works:**
-1. Open PowerShell
-2. Type: `nvidia-smi`
-3. You should see your GPU name and driver version
-
-### Step 5: Run ODS Installer
-
-1. Open a normal PowerShell window.
-2. Clone the repository and enter it.
-3. Run these commands:
-   ```powershell
-   git clone https://github.com/Osmantic/ODS.git
-   cd ODS
-   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-   .\install.ps1
-   ```
-
-**If PowerShell gives an error about execution policy:**
-- Run the same installer through a one-shot bypass:
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File .\install.ps1
-  ```
-
-### Step 6: Wait for Model Download
-
-The installer will:
-1. Detect your GPU and hardware
-2. Download the right AI model for your system
-3. Start all the services
-
-**This can take 20-40 minutes on first run.** The model is several gigabytes.
-
-To watch progress:
-```powershell
-docker compose logs -f llama-server
-```
-
-When you see "Application startup complete" — it's ready!
-
-### Step 7: Access Your AI
-
-Open your web browser and go to: **http://localhost:3000**
-
-You should see the Open WebUI interface. Start chatting!
-
----
+Use a non-elevated Windows session. The bootstrap requests administrative
+permission for prerequisites when needed. It requires a qualifying Ubuntu distro,
+WSL2, systemd, a non-root Linux user and Docker Desktop integration. The
+[quickstart](WINDOWS-QUICKSTART.md#setup-stages) documents exact checks and restart
+continuation. There is no fixed installation duration or hardware-independent
+minimum that guarantees a particular model.
 
 ## Common Problems & Solutions
 
-### Problem: "The installer warns that I am Administrator"
+### PowerShell or elevation blocks setup
 
-**Solution:** Close that terminal and re-open a normal PowerShell window. Then
-run:
+Use the quickstart's process-scoped execution policy and normal PowerShell window.
+Do not disable UAC or change machine-wide policy to bypass the installer's user
+identity checks. A UAC-disabled elevated session is unsupported by this path.
+
+### Docker Desktop is not running or Ubuntu cannot connect
+
+Start Docker Desktop, enable the WSL2 engine, and enable integration for the exact
+Ubuntu distribution selected by setup. Inside it, verify `docker info` and
+`docker compose version`. Follow the installer's retry instructions. Do not
+install a second Docker Engine inside Ubuntu to fix a Docker Desktop connection.
+
+### GPU not detected
+
+For NVIDIA, verify the Windows driver, then the WSL view:
 
 ```powershell
-cd path\to\ODS
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\install.ps1
+nvidia-smi --query-gpu=driver_version --format=csv,noheader
+wsl -d Ubuntu -- /usr/lib/wsl/lib/nvidia-smi -L
 ```
 
-Continuing as Administrator can leave user-level files owned by the elevated
-account and make later updates harder.
+Substitute the selected distro name. Setup requires driver 570 or newer. Linux
+NVIDIA drivers and a separately installed CUDA toolkit are not required in Ubuntu.
+See [Windows WSL2 GPU Guide](setup/WINDOWS-WSL2-GPU-GUIDE.md).
 
-### Problem: "PowerShell says running scripts is disabled"
+### llama.cpp (`llama-server.exe`) fails during an AMD install
 
-**Symptoms:**
-```
-File cannot be loaded because running scripts is disabled on this system.
-```
+AMD inference runs on Windows. Check the setup error, Vulkan-device discovery,
+model download verification and installation-owned scheduled task. The normal
+runtime is loopback-bound and authenticated; a bare unauthenticated `/v1/models`
+request can fail even when the process is healthy.
 
-**Solution:**
-Run PowerShell with bypass policy:
-```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1
-```
+Use the [AMD placement contract](WINDOWS-QUICKSTART.md#gpu-placement) and
+[migration guide](operations/MIGRATION-LEMONADE-TO-LLAMACPP.md). Do not start a second server,
+replace task ownership, or copy a credential onto a command line to bypass a
+failed check. An externally managed model server remains outside ODS lifecycle
+control.
 
-### Problem: "Docker Desktop is not running"
+### Installation seems to hang or model download fails
 
-**Symptoms:**
-```
-Docker Desktop is not running. Please start Docker Desktop and try again.
-```
+Read the last reported stage and check free space on both the Windows storage
+volume and Ubuntu filesystem. Downloads, verification, model loading and service
+health are different phases. Preserve partial downloads and recovery records;
+follow the installer or Models recovery message instead of deleting state.
 
-**Solution:**
-1. Look for the Docker whale icon in your system tray (bottom-right corner)
-2. If you don't see it, search for "Docker Desktop" in the Start menu and open it
-3. Wait for it to fully start (the whale icon stops animating)
-4. Try the installer again
+For a container engine, `ods logs llama-server` shows inference logs; for the
+gateway use `ods logs litellm`. A Windows-native AMD process has its own host
+logs. A container log command cannot diagnose a process that runs outside Docker.
 
-### Problem: "GPU not detected" or "nvidia-smi not found"
+### Out of memory or an unusable model
 
-**Symptoms:**
-- Installer says "No GPU detected"
-- `nvidia-smi` command doesn't work
+Use Models to choose a fitting model/context and verify the activation result.
+Close unrelated workloads where appropriate and inspect the actual runtime
+memory budget. Unified memory, dedicated VRAM and WSL's memory allocation are
+different budgets. Editing `LLM_MODEL` or the obsolete `MODEL_NAME` alone does
+not download or safely activate a model. See [MODEL-MANAGEMENT.md](MODEL-MANAGEMENT.md).
 
-**Solutions (try in order):**
+### Port already in use
 
-**1. Check if you have an NVIDIA GPU:**
-- Right-click on your desktop → "NVIDIA Control Panel"
-- If this opens, you have an NVIDIA GPU
-- If you don't see this option, you may have AMD or Intel graphics (not supported)
+Read the generated `.env` and setup URLs inside Ubuntu. Dashboard uses 3001,
+optional Open WebUI uses 3000 and LiteLLM uses 4000 by default. Do not change
+`WEBUI_PORT` to 3001, which is already assigned. Native AMD setup normally selects
+8080, then 18080 or 28080 if necessary. Use the documented override for the
+service involved and the supported ODS lifecycle to apply it.
 
-**2. Update drivers:**
-- Go to https://www.nvidia.com/drivers
-- Download and install latest drivers
-- Restart computer
-- Try again
+### Chat loads but does not answer
 
-**3. Check if GPU works in WSL:**
-```powershell
-wsl nvidia-smi
-```
-- If this shows your GPU, the problem is with Docker
-- If this fails, the problem is with WSL or drivers
+Check Models for actual readiness and the selected local/remote route, then the
+gateway and Portal status. A running dashboard does not prove a loaded model.
+Use the authenticated [integration checks](INTEGRATION-GUIDE.md); optional Open
+WebUI and Portal are separate applications.
 
-### Problem: "GPU works in WSL but not in Docker"
+### Everything worked before a Windows or WSL restart
 
-**Symptoms:**
-- `wsl nvidia-smi` works (shows GPU)
-- `docker run --rm --gpus all nvidia/cuda:12.0.0-base-ubuntu22.04 nvidia-smi` fails
+Restore Docker Desktop and its selected distro integration, then run a full
+`ods start` inside Ubuntu. That path refreshes automatically managed WSL host
+addresses. Explicit bind/host overrides are preserved; stale manual overrides
+need review. A WSL shutdown interrupts all distributions, so finish or stop
+active work before using it as a recovery step.
 
-**Solution:**
-1. Open Docker Desktop
-2. Click the gear icon (Settings)
-3. Go to "General"
-4. Check "Use the WSL2 based engine"
-5. Click "Apply & Restart"
-6. Go to "Resources" → "WSL Integration"
-7. Turn on integration for "Ubuntu" (or your distro)
-8. Click "Apply & Restart"
-9. Try again
+For the Docker llama.cpp engine only, the direct host address defaults to
+`http://localhost:11434` (`OLLAMA_PORT`). This is separate from the authenticated
+gateway and from Windows-native AMD inference.
 
-### Problem: "GPU access blocked by antivirus"
+## Existing native Windows installations
 
-**Symptoms:**
-```
-docker: Error response from daemon: OCI runtime create failed: ... 
-nvidia-container-cli: initialization error: driver rpc error
-```
+Setup detects native runtimes at `ODS_HOME` or `%USERPROFILE%\ods` and stops to avoid competing stacks. Check any older custom location yourself. No data migration or deletion is automatic. Preserve needed data and migrate/remove the old deployment before switching; removal is destructive and your explicit choice.
 
-**Solution:**
-1. Open Windows Security (search in Start menu)
-2. Go to "Virus & threat protection"
-3. Click "Manage settings"
-4. Scroll to "Exclusions" → "Add or remove exclusions"
-5. Click "Add an exclusion" → "Folder"
-6. Add: `C:\Program Files\Docker`
-7. Restart Docker Desktop
-8. Try again
+Manage existing native installations using their own `ods.ps1`. The native implementation remains at `ods/installers/windows/install-windows.ps1` for maintenance, not the recommended new-install path. Native commands do not manage the WSL runtime.
 
-**If using third-party antivirus** (McAfee, Norton, etc.):
-- Temporarily disable it
-- Or add Docker to its exclusion list
-- Restart Docker Desktop
+### Moving from v2.6.0
 
-### Problem: "Installation seems to hang"
+First establish whether v2.6.0 is native Windows or already installed inside WSL.
+The new PowerShell entry point is not an automatic native-to-WSL data converter.
 
-**Symptoms:**
-- Installer stops at "Pulling llama-server..." or similar
-- No progress for a long time
+For **native Windows**, keep the old deployment until you have a recoverable
+backup of its runtime directory, private configuration, model files and Docker
+volume data, plus application-level exports of histories or workflows you need.
+Record its exact version/source and startup tasks. Do not paste credentials into
+diagnostic logs. Stop the old deployment with its own CLI and retire only its
+verified startup entries and Compose resources before creating the WSL stack;
+stopped containers can still trigger the related-install guard. Do not reset
+Docker Desktop, delete unrelated volumes, or bypass the conflict guard to run
+both deployments on the same ports/project.
 
-**Solutions:**
+After preserving that backup, use the old deployment's supported removal flow
+if you choose to retire it. Install into the chosen Ubuntu distribution and a
+Linux runtime directory. Restore supported application exports deliberately;
+do not copy a native Windows `.env` wholesale into WSL because paths, endpoints
+and runtime ownership differ. The installer does not automatically import old
+application histories, volumes or native model registrations. Keep the backup
+until Portal, required apps, model changes and a full Windows sign-in cycle are
+verified. For rollback, stop the new WSL deployment first, then restore the old
+version and its matching data/volumes; never start both stacks together.
 
-**1. Check if it's actually downloading:**
-```powershell
-docker compose logs -f llama-server
-```
-- If you see download progress, just wait (can take 20-40 min)
-- Press Ctrl+C to exit log view when done
+For **an existing WSL installation**, rerun setup for that same distribution and
+absolute Linux runtime directory. The Linux installer updates that directory and
+preserves its data and secrets; retain a backup before the update. It does not
+upgrade an Ubuntu 22.04 distribution in place: select a qualified Ubuntu
+24.04/26.04 distribution and plan data migration separately. NVIDIA still needs
+the Windows driver and Docker GPU checks described above. A successful update
+does not replace the post-sign-in generation check on that computer.
 
-**2. Check internet connection:**
-- Open a web browser, verify you can access websites
-- Slow internet = slow download
+To remove a native installation completely before switching (containers, Docker volumes, data and models; this cannot be undone), run from its runtime folder:
 
-**3. Restart and try again:**
-```powershell
-wsl --shutdown
-docker compose down
-.\install.ps1
-```
-
-### Problem: "Out of memory" errors
-
-**Symptoms:**
-- Error messages about memory
-- System becomes very slow
-- Docker containers crash
-
-**Solution:**
-WSL2 uses 50% of your RAM by default. If you have 16GB, it only uses 8GB.
-
-**Increase WSL2 memory:**
-1. Open PowerShell
-2. Type: `notepad "$env:USERPROFILE\.wslconfig"`
-3. Add these lines:
-   ```ini
-   [wsl2]
-   memory=12GB
-   processors=4
-   swap=4GB
-   ```
-4. Save the file
-5. Run: `wsl --shutdown`
-6. Try installation again
-
-**Adjust based on your system:**
-| Your RAM | WSL2 Memory Setting |
-|----------|---------------------|
-| 16GB | 10-12GB |
-| 32GB | 20-24GB |
-| 64GB | 40-48GB |
-
-### Problem: "Port already in use"
-
-**Symptoms:**
-```
-Bind for 0.0.0.0:3000 failed: port is already allocated
-```
-
-**Solution:**
-Something else is using port 3000. You have two options:
-
-**Option A: Stop the other program**
-1. Open PowerShell as administrator
-2. Find what's using the port:
-   ```powershell
-   netstat -ano | findstr :3000
-   ```
-3. Look at the last number (PID)
-4. Stop it:
-   ```powershell
-   taskkill /PID <number> /F
-   ```
-
-**Option B: Use a different port**
-1. Edit the `.env` file in your ODS folder
-2. Find `WEBUI_PORT=3000`
-3. Change to something else: `WEBUI_PORT=3001`
-4. Restart: `docker compose up -d`
-5. Access at http://localhost:3001
-
-### Problem: "Model download keeps failing"
-
-**Symptoms:**
-- Download stops partway through
-- Error about network or connection
-
-**Solutions:**
-
-**1. Check disk space:**
-- You need at least 50GB free
-- Check: Open File Explorer → This PC
-
-**2. Stable internet:**
-- Use wired connection if possible
-- Don't let computer sleep during download
-
-**3. Try again:**
-```powershell
-docker compose down
-.\install.ps1
-```
-
-**4. Manual download (advanced):**
-If automatic download keeps failing, see
-[`MODEL-MANAGEMENT.md`](MODEL-MANAGEMENT.md) for the supported model directory,
-catalog filename matching, and manual GGUF swap checklist.
-
-### Problem: "Web UI loads but AI doesn't respond"
-
-**Symptoms:**
-- You can see the chat interface
-- When you send a message, nothing happens or you get errors
-
-**Solutions:**
-
-**1. Check if llama-server is running:**
-```powershell
-docker compose ps
-```
-- You should see llama-server, webui, and other services "Up"
-
-**2. Check llama-server logs:**
-```powershell
-docker compose logs llama-server
-```
-- Look for error messages
-- If you see "CUDA out of memory", your GPU doesn't have enough VRAM
-
-**3. Try a smaller model:**
-If your GPU has <12GB VRAM, edit `.env`:
-```
-MODEL_NAME=Qwen/Qwen2.5-7B-Instruct-AWQ
-```
-Then restart:
-```powershell
-docker compose down
-docker compose up -d
-```
-
-### Problem: "Everything was working but stopped"
-
-**Symptoms:**
-- Worked before, now doesn't
-- After Windows update, driver update, etc.
-
-**Solution:**
-1. Restart Docker Desktop
-2. If that doesn't work:
-   ```powershell
-   wsl --shutdown
-   docker compose down
-   docker compose up -d
-   ```
-3. If still not working:
-   ```powershell
-   docker compose down
-   .\install.ps1
-   ```
-
----
-
-## How to Check if Everything is Working
-
-Run these commands in PowerShell to verify your setup:
-
-### 1. Check Windows Version
-```powershell
-winver
-```
-✅ Should open a window showing Windows 10 build 19041+ or Windows 11
-
-### 2. Check WSL2
-```powershell
-wsl --status
-```
-✅ Should show "Default Version: 2"
-
-### 3. Check GPU in Windows
-```powershell
-nvidia-smi
-```
-✅ Should show your GPU name, driver version, and memory
-
-### 4. Check GPU in WSL
-```powershell
-wsl nvidia-smi
-```
-✅ Should show the same GPU information
-
-### 5. Check GPU in Docker
-```powershell
-docker run --rm --gpus all nvidia/cuda:12.0.0-base-ubuntu22.04 nvidia-smi
-```
-✅ Should show the same GPU information
-
-### 6. Check ODS Services
 ```powershell
 cd $env:USERPROFILE\ods
-docker compose ps
+.\ods.ps1 uninstall --force
 ```
-✅ Should show llama-server, webui, and other services as "Up"
 
-### 7. Test the AI
-```powershell
-curl http://localhost:11434/v1/models
+## Retained Pixel sandbox after recreating Ubuntu
+
+Removing an Ubuntu distribution does not remove images from Docker Desktop.
+If Pixel reports `Shared live sandbox tag exists without an active Pixel release`,
+the shared `openclaw-sandbox:bookworm-slim` tag can still belong to the previous
+installation. For example, its sandbox can be built for UID 1000 while the new
+Ubuntu account is UID 1001. A matching Pixel version alone is insufficient.
+This is separate from the `unsafe-inspection-docker` executable-permissions error.
+
+In the new Ubuntu terminal, run this recovery helper from your installation
+folder (replace `~/ods` if you chose another folder):
+
+```bash
+bash ~/ods/scripts/recover-retired-pixel-sandbox.sh
 ```
-✅ Should return a JSON response with model information. Native AMD installs
-serve the model on `AMD_INFERENCE_PORT` from `.env` (normally 8080) instead.
 
----
+The helper shows the Docker engine, exact image, Pixel version, old UID and
+current UID, then checks all containers using that image, including stopped
+containers. It refuses an active local Pixel release, invalid image labels,
+Docker failures, consumers, or changed identities. Run it as your Ubuntu
+account, without `sudo`.
+
+No listed containers does not prove that another WSL installation has stopped
+using this shared tag. Check those installations too. Type `RETIRED` only after
+you have confirmed that **all old installations using the tag are retired** and
+that no Docker/Pixel installation or recovery runs in parallel. Pressing Enter
+or providing no input stops without changing any tags. If another installation
+still uses the tag, retain it and use a separate Docker engine for the new
+deployment, or retire the old deployment through its own uninstall.
+
+After confirmation, the helper preserves the old image under
+`pixel-sandbox-retained:sha256-<complete-image-id>`, rechecks the engine, image,
+retention tag and consumers, and removes **only the old shared tag**. Docker
+has no atomic compare-and-remove operation for shared tags, so other
+installation work must remain stopped until the helper exits. It does not
+remove the image by ID, prune images/volumes, reset Docker Desktop, or retag
+Pixel's new candidate.
+
+When the helper reports success, rerun the same ODS installation command.
+Pixel validates and activates the new account's candidate itself. If recovery
+stops, read its reason and inspect the current state; do not retry with force
+or edit UID labels.
+
+## Legacy PowerShell diagnostics
+
+For an installation actually created by `installers/windows/install-windows.ps1`,
+use its installed `ods.ps1 status` / `ods.ps1 report` from its own runtime
+directory. Do not apply those paths or uninstall commands to the recommended
+Ubuntu installation. Compose diagnostics can interpolate secrets; review and
+redact output before sharing. Do not publish `.env`.
 
 ## Getting Help
 
-### Before You Ask
+Use [SUPPORT-BUNDLE.md](operations/SUPPORT-BUNDLE.md). Include the source revision/install
+method, failing stage, Windows/WSL versions, GPU/driver, selected distro, runtime
+path type and a sanitized error/report. A passed driver probe is not a passed
+Portal/tool journey.
 
-Please run the diagnostic command and share the output:
-
-```powershell
-cd $env:USERPROFILE\ods
-.\ods.ps1 report
-```
-
-Also share output from:
-```powershell
-wsl nvidia-smi
-docker info
-```
-
-### Where to Get Help
-
-1. **ODS Discord:** https://discord.gg/4ntNp9MAwC
-2. **GitHub Issues:** https://github.com/Osmantic/ODS/issues
-
-### What to Include When Asking for Help
-
-- Windows version (from `winver`)
-- GPU model (from `nvidia-smi`)
-- The generated support report, after reviewing it for secrets
-- What step you're stuck on
-- Exact error message (copy/paste)
-
----
-
-## Glossary
-
-**WSL2** — Windows Subsystem for Linux. Lets you run Linux programs on Windows.
-
-**Docker** — A tool that packages software so it runs the same way on any computer.
-
-**GPU** — Graphics Processing Unit. Your NVIDIA graphics card. Needed to run AI models fast.
-
-**VRAM** — Video RAM. Memory on your GPU. More = can run bigger AI models.
-
-**Container** — A packaged application that includes everything it needs to run.
-
-**llama-server** — The AI inference engine that runs the language model.
-
-**Open WebUI** — The chat interface you see in your browser.
-
-**Model** — The AI "brain" — a large file (several GB) that contains the trained neural network.
-
----
+- [GitHub issues](https://github.com/Osmantic/ODS/issues)
+- [Community support](https://discord.gg/4ntNp9MAwC)
 
 ## Quick Reference Commands
 
-```powershell
-# Restart WSL2 (fixes many issues)
-wsl --shutdown
+Run these in the installed Ubuntu environment:
 
-# Restart ODS
-docker compose down
-docker compose up -d
-
-# View AI model logs (see what's happening)
-docker compose logs -f llama-server
-
-# View all service logs
-docker compose logs -f
-
-# Check if services are running
-docker compose ps
-
-# Stop ODS
-docker compose down
-
-# Update ODS (pull latest)
-git pull
-docker compose pull
-docker compose up -d
+```bash
+ods status
+ods doctor
+ods logs litellm
+ods start
+ods stop
 ```
 
----
-
-*Last updated: 2026-02-15*
-*For ODS M5 (Clonable ODS Setup Server)*
+`ods update` refreshes service images. Source changes use the separate
+[source-update path](operations/SOURCE-UPDATES.md); do not combine an unreviewed `git pull`
+with raw Compose commands and treat that as a qualified upgrade.

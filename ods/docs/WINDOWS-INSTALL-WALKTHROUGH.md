@@ -1,307 +1,124 @@
-# Legacy native Windows installation walkthrough
+# Windows Installation Walkthrough
 
-> **Release channel:** the install commands on this page fetch development `main`, which is not signed. A signed-source path is staged in [Verified Install Preview](VERIFIED_INSTALL_PREVIEW.md); it is not active until the first eligible immutable release is published, and historical `v3.0.0` is not eligible.
+The recommended Windows path starts in **normal PowerShell** and installs ODS
+inside Ubuntu/WSL2 with Docker Desktop. Use the copyable block in
+[Windows Quickstart](WINDOWS-QUICKSTART.md#start-in-windows-powershell); it invokes
+the top-level `install.ps1`, not the legacy `installers/windows/install-windows.ps1`.
 
-For new Pixel/Portal installations, use [Windows Quickstart](WINDOWS-QUICKSTART.md). The root `install.ps1` now guides Ubuntu/WSL2 setup. This page describes only the legacy native implementation and Windows runtime paths; it does not install Pixel in Ubuntu.
+The default download is unsigned development `main`. Read
+[installer trust](INSTALLER_TRUST.md) before running it. The historical `v3.0.0`
+tag is not a qualified signed-source alternative.
 
-Step-by-step guide for installing ODS on Windows 10/11 with WSL2,
-Docker Desktop, and NVIDIA or AMD GPU support.
+## Step 1: Prepare Windows and Ubuntu
 
----
+Start from a non-elevated user session. The bootstrap requests elevation for
+Windows prerequisites separately, and can arrange a continuation after the
+required restart. It checks capacity, virtualization, WSL version, a qualified
+Ubuntu release, a non-root Linux user and systemd.
 
-## Prerequisites
+The default distro is Ubuntu 24.04 when no qualifying Ubuntu exists. If more
+than one eligible distro exists, use the bootstrap's `-Distro` choice. Do not
+replace an existing distro to resolve ambiguity. The quickstart describes the
+supported Ubuntu versions, reuse rules and continuation file.
 
-| Requirement | Minimum | Recommended |
-|-------------|---------|-------------|
-| Windows | 10 version 2004+ (build 19041) | Windows 11 |
-| GPU | NVIDIA with 8GB VRAM or AMD Strix Halo | RTX 3060 12GB+, RTX 4090, or Ryzen AI MAX+ |
-| RAM | 16GB | 32GB+ |
-| Disk | 100GB free SSD | 200GB+ NVMe |
-| WSL2 | Enabled | Latest kernel |
-| Docker | Docker Desktop | Latest stable |
+## Step 2: Prepare GPU access
 
----
+- **NVIDIA:** install the compatible Windows driver (the bootstrap requires
+  570 or newer), then verify it is visible inside the chosen Ubuntu distro.
+  Do not install a Linux GPU driver or Container Toolkit for Docker Desktop.
+- **AMD:** ODS uses a managed Windows `llama-server.exe` Vulkan runtime. It is
+  authenticated, tied to the installation, and reached through the ODS gateway.
+  This is not AMD passthrough into WSL containers. A fresh setup without a usable
+  device/model fit can retain the CPU route.
 
-## Step 1: Enable WSL2
+See [GPU placement](WINDOWS-QUICKSTART.md#gpu-placement) and
+[Windows GPU diagnostics](setup/WINDOWS-WSL2-GPU-GUIDE.md).
 
-Open **PowerShell as Administrator** and run:
+## Step 3: Connect Docker Desktop
 
-```powershell
-wsl --install
-```
-
-This installs WSL2 and Ubuntu automatically.
-
-**Verify:**
-```powershell
-wsl --status
-# Should show: Default Version: 2
-```
-
-**Restart your computer** when prompted.
-
----
-
-## Step 2: Install GPU Drivers
-
-For NVIDIA:
-
-1. Download latest drivers: https://www.nvidia.com/drivers
-2. Install on Windows (do NOT install in WSL2)
-3. Verify:
-   ```powershell
-   nvidia-smi
-   # Should show GPU name, driver version, VRAM
-   ```
-
-**Note:** Windows drivers automatically provide GPU access to WSL2. No separate WSL driver needed.
-
-For AMD Strix Halo, install the current AMD Windows graphics/compute driver
-from AMD. The ODS installer runs llama.cpp's `llama-server.exe` (Vulkan) on
-Windows; when it finds no usable Vulkan device, a new install runs the model on
-the CPU and says so.
-
----
-
-## Step 3: Install Docker Desktop
-
-1. Download: https://docker.com/products/docker-desktop
-2. During install, **check "Use WSL2 instead of Hyper-V"**
-3. After install, open Docker Desktop → Settings → General
-4. Confirm **"Use the WSL 2 based engine"** is checked
-5. Go to Settings → Resources → WSL Integration
-6. Enable integration for **Ubuntu**
-
-**Verify NVIDIA GPU in Docker:**
-```powershell
-docker run --rm --gpus all nvidia/cuda:12.0.0-base-ubuntu22.04 nvidia-smi
-```
-
-Skip this NVIDIA CUDA container check on AMD systems.
-
----
+Enable its WSL2 backend and integration for the selected Ubuntu distribution.
+Start Docker Desktop and let the bootstrap check `docker info` and
+`docker compose version` inside Ubuntu. If integration is missing, follow its
+prompt; the bootstrap does not silently rewrite Docker settings.
 
 ## Step 4: Run ODS Installer
 
-Open **PowerShell** (not as admin) and run:
-
-```powershell
-$ProgressPreference = "SilentlyContinue"
-$odsSrc = Join-Path $env:TEMP ("ods-install-" + [guid]::NewGuid().ToString("N"))
-$odsZip = Join-Path $odsSrc "ods-main.zip"
-New-Item -ItemType Directory -Path $odsSrc | Out-Null
-Invoke-WebRequest "https://github.com/Osmantic/ODS/archive/refs/heads/main.zip" -OutFile $odsZip
-Expand-Archive -LiteralPath $odsZip -DestinationPath $odsSrc -Force
-cd (Get-ChildItem -LiteralPath $odsSrc -Directory | Select-Object -First 1).FullName
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\ods\installers\windows\install-windows.ps1
-```
-
-The installer will:
-- Detect your GPU and pick the right model tier
-- Check prerequisites (WSL2, Docker, NVIDIA/AMD runtime path)
-- Create the runtime directory at `$env:USERPROFILE\ods` by default,
-  or at the path passed to `-InstallDir`
-- Download and start all services
+Run the [quickstart PowerShell block](WINDOWS-QUICKSTART.md#start-in-windows-powershell).
+Fresh installs select Portal and disable Hermes; reruns preserve an added Hermes
+selection. Model selection uses the catalog and measured hardware. Download and
+startup time depend on selected assets and bandwidth.
 
 ### Important: repo checkout vs runtime directory
 
-The `ODS` folder you cloned is the source checkout used by the
-installer. The running Windows install lives in `$env:USERPROFILE\ods`
-by default, or in `$env:ODS_HOME` if you set that variable before install.
-The runtime directory is where the installer writes `.env`, generated secrets,
-model files, logs, data directories, and compose state.
+The extracted Windows source is a bootstrap checkout. The running ODS directory
+is normally `~/ods` **inside Ubuntu**. Generated `.env`, Linux-side configuration
+and Compose state belong there. AMD's managed Windows model store and scheduled
+task are separate, as described in the quickstart.
 
-Running the installer from another drive does not change the runtime target. If
-you cloned the repo on another drive because `C:` is low on space, pass any
-NTFS/ReFS target path with enough space explicitly:
+Open the selected Ubuntu distribution to operate the installation:
 
-```powershell
-$installDir = "D:\Apps\ods"
-.\ods\installers\windows\install-windows.ps1 -InstallDir $installDir
+```bash
+cd ~/ods
+ods status
+ods logs litellm
 ```
 
-After installation, run management commands from the runtime directory:
-
-```powershell
-$installDir = "$env:USERPROFILE\ods"
-# If you installed with -InstallDir, use that same path instead:
-# $installDir = "D:\Apps\ods"
-cd $installDir
-.\ods.ps1 status
-.\ods.ps1 logs llama-server
-```
-
-If you run raw `docker compose` from the cloned source checkout, Compose will
-not see the generated `.env` and relative volume paths will point at the wrong
-place. Manual Compose commands are supported, but run them from the runtime
-directory:
-
-```powershell
-cd $installDir
-docker compose ps
-docker compose logs -f
-```
-
-For in-place development only, set `ODS_HOME` before running the installer so
-the runtime is intentionally created inside your checkout:
-
-```powershell
-$env:ODS_HOME = "C:\path\to\ODS\ods"
-.\ods\installers\windows\install-windows.ps1
-```
-
-**First run takes 10-30 minutes** depending on download speed. Bootstrap mode
-starts a small model first, then downloads and hot-swaps the full model in the
-background.
-
-### Installer Options
-
-```powershell
-# Specific tier with voice
-.\ods\installers\windows\install-windows.ps1 -Tier 2 -Voice
-
-# Full stack with everything
-.\ods\installers\windows\install-windows.ps1 -All
-
-# Simulate installer planning without making changes
-.\ods\installers\windows\install-windows.ps1 -DryRun
-
-# Wait for the full model instead of using bootstrap fast-start
-.\ods\installers\windows\install-windows.ps1 -NoBootstrap
-
-# Install runtime files on a specific drive/path
-$installDir = "D:\Apps\ods"
-.\ods\installers\windows\install-windows.ps1 -InstallDir $installDir
-```
-
----
+Use your actual installed path when it differs. The old `%USERPROFILE%\ods` and
+`ods.ps1` instructions apply only to legacy installations; they do not operate
+the current Ubuntu installation.
 
 ## Step 5: Verify Installation
 
-### Check Services Are Running
+Open **http://localhost:3001** for the dashboard and Portal. Optional Open WebUI
+uses **http://localhost:3000** when enabled. Respect the URLs printed by setup
+when ports were overridden.
 
-```powershell
-# In PowerShell
-$installDir = "$env:USERPROFILE\ods"
-# If you installed with -InstallDir, use that same path instead.
-cd $installDir
-docker compose ps
-```
-
-You should see containers: `llama-server`, `open-webui`, `searxng`, etc.
-
-### Test GPU Access
-
-```powershell
-# Test inside llama-server container
-docker exec -it ods-llama-server-1 nvidia-smi
-```
-
-### Open Web UI
-
-Visit: **http://localhost:3000**
-
-1. Create first account (becomes admin)
-2. Select model from dropdown
-3. Start chatting!
-
----
+Check Models for the active runtime/model and complete a real chat. A downloaded
+GGUF, configured model name or running container alone does not prove successful
+inference. If fast-start is active, the bootstrap model can answer while the
+selected full model downloads; promotion still needs runtime verification.
 
 ## Step 6: Run Diagnostics
 
-```powershell
-$installDir = "$env:USERPROFILE\ods"
-# If you installed with -InstallDir, use that same path instead.
-cd $installDir
-.\ods.ps1 report
+Inside the selected Ubuntu installation:
+
+```bash
+ods doctor
+ods status
 ```
 
-This verifies:
-- WSL2 version and kernel
-- Docker Desktop WSL2 backend
-- NVIDIA GPU visibility at all layers
-- Container health
-- Model loading status
-
----
+Use [support-bundle guidance](operations/SUPPORT-BUNDLE.md) for shareable diagnostics. Review
+logs and reports for secrets before sharing. The
+[post-install checklist](setup/POST-INSTALL-CHECKLIST.md) covers route and service checks.
 
 ## Common First-Run Issues
 
-### "Docker Desktop not running"
-**Fix:** Start Docker Desktop from Start menu. Wait for whale icon to stabilize.
+| Symptom | Next check |
+|---|---|
+| Docker cannot be reached from Ubuntu | Docker Desktop engine and integration for this exact distro |
+| NVIDIA visible only in Windows | WSL2 version and Windows driver; see the GPU guide |
+| AMD model unavailable | Managed Windows runtime/task and authenticated route, not `nvidia-smi` |
+| Port already in use | Generated `.env` and installed URLs; 3001 already belongs to the dashboard |
+| Model download or switch interrupted | Models status and recovery; preserve journals and existing weights |
 
-### "WSL2 not detected"
-**Fix:** 
-```powershell
-wsl --update
-wsl --shutdown
-```
-Then restart Docker Desktop.
-
-### "nvidia-smi fails in Docker"
-**Fix:** Ensure Docker Desktop WSL2 backend is enabled. Restart Docker Desktop after enabling.
-
-### "Port 3000 already in use"
-**Fix:** Edit `$installDir\.env`:
-```
-WEBUI_PORT=3001
-```
-Then:
-```powershell
-cd $installDir
-docker compose up -d
-```
-
-### Model download stuck
-**Fix:** Check disk space. Cancel with Ctrl+C, then restart installer — it resumes downloads.
-
----
+See [Windows troubleshooting](WINDOWS-TROUBLESHOOTING-GUIDE.md).
 
 ## Next Steps
 
-| Task | Command |
-|------|---------|
-| Stop ODS | `cd $installDir; .\ods.ps1 stop` |
-| Start ODS | `cd $installDir; .\ods.ps1 start` |
-| View logs | `cd $installDir; .\ods.ps1 logs` |
-| Update | `cd $installDir; .\ods.ps1 update` |
-| Enable voice | Add `-Voice` flag or edit `.env` |
-| Enable workflows | Add `-Workflows` flag |
-| Support report | `cd $installDir; .\ods.ps1 report` |
-
----
-
-## Getting Help
-
-- **Troubleshooting:** See [WSL2-GPU-TROUBLESHOOTING.md](WSL2-GPU-TROUBLESHOOTING.md)
-- **Docker optimization:** See [DOCKER-DESKTOP-OPTIMIZATION.md](DOCKER-DESKTOP-OPTIMIZATION.md)
-- **FAQ:** See [FAQ.md](../FAQ.md)
-
----
+Run `ods start`, `ods stop`, `ods status` and `ods logs <service>` inside Ubuntu.
+`ods update` updates service images; source updates have a separate
+[source-update contract](operations/SOURCE-UPDATES.md). Use
+[model management](MODEL-MANAGEMENT.md) for model changes instead of editing a
+model name and restarting arbitrary containers.
 
 ## Uninstall
 
-Start Docker Desktop first so ODS can remove the Docker side of the install.
+Use the installed Linux uninstaller from Ubuntu after stopping active work and
+reviewing what to retain. See the [Windows uninstall instructions](WINDOWS-QUICKSTART.md#uninstall-wsl-ods).
+`--keep-data` does not retain `.env` or generated configuration; preserve needed
+settings securely before removal. Do not apply legacy PowerShell cleanup to the
+current WSL installation or unregister the whole Ubuntu distribution as a shortcut.
 
-```powershell
-$installDir = "$env:USERPROFILE\ods"
-# If you installed with -InstallDir, use that same path instead.
-cd $installDir
-.\ods.ps1 uninstall --force
-```
-
-Use `--keep-data` or `--keep-models` if you want to preserve local state. `--keep-data` keeps only the `data` folder inside the install directory; it still deletes `.env` (your settings and generated secrets) and `config\`. Copy `.env` somewhere safe first if you may reinstall over the kept data.
-
-If the runtime folder is partial and `.\ods.ps1` is missing, run the same cleanup from a source checkout:
-
-```powershell
-cd ODS
-.\ods\installers\windows\ods.ps1 uninstall --force
-```
-
-The fallback path removes Docker containers, networks, and volumes labelled as the ODS compose project, so it still works when `.compose-flags` or the compose files were deleted before uninstall.
-
----
-
-*Last updated: 2026-05-20*
+For an older native deployment only, `.\ods.ps1 uninstall --force` is destructive.
+Follow the [legacy backup and removal procedure](WINDOWS-TROUBLESHOOTING-GUIDE.md#existing-native-windows-installations)
+before using it; it does not uninstall the current WSL deployment.

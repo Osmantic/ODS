@@ -12,7 +12,7 @@ For the current export and bundle, use
 
 Historical source:
 
-- Repository: https://github.com/Osmantic/Pixel
+- Repository identifier: `https://github.com/Osmantic/Pixel` (requires repository access; use the public bundled-source links above for the current distribution)
 - Revision: `70f44c90ac40b8409ebc965becc5b085a053e270` (Pixel 4.3.24)
 - [Pixel license notice](LICENSE.md)
 - [Third-party notices](THIRD_PARTY_NOTICES.md), including OpenClaw's MIT notice

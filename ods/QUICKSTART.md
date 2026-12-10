@@ -20,14 +20,14 @@ see [MACOS-QUICKSTART.md](docs/MACOS-QUICKSTART.md),
 - NVIDIA Container Toolkit for NVIDIA GPUs, the AMD GPU render node
   (`/dev/dri`; also `/dev/kfd` for the optional ROCm image) for AMD, or Intel
   compute runtime for Arc
-- 40 GB+ free disk space for models and container images
+- Free disk for the selected model and services; see [Hardware Sizing](docs/setup/HARDWARE-GUIDE.md)
 
 **macOS:**
 
 - Apple Silicon Mac
 - Docker Desktop running
 - 16 GB+ unified memory recommended
-- 20 GB+ free disk space
+- Free disk for the selected model and Docker images; large models need substantially more than 20 GB
 
 **Windows:**
 
@@ -65,23 +65,10 @@ is the same folder as the default install directory `~/ods`.
 
 ### Windows
 
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    $ProgressPreference = 'SilentlyContinue'
-    $odsSrc = Join-Path $env:TEMP ('ods-install-' + [guid]::NewGuid().ToString('N'))
-    $odsZip = Join-Path $odsSrc 'ods-main.zip'
-    New-Item -ItemType Directory -Path $odsSrc | Out-Null
-    Invoke-WebRequest -UseBasicParsing 'https://github.com/Osmantic/ODS/archive/refs/heads/main.zip' -OutFile $odsZip
-    Expand-Archive -LiteralPath $odsZip -DestinationPath $odsSrc
-    $odsEntry = Join-Path $odsSrc 'ODS-main\install.ps1'
-    if (-not (Test-Path -LiteralPath $odsEntry -PathType Leaf)) { throw 'The downloaded archive does not contain the ODS installer.' }
-    Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-    & $odsEntry
-}
-```
+Use the [Windows Quickstart](docs/WINDOWS-QUICKSTART.md#start-in-windows-powershell)
+for the maintained PowerShell command and prerequisite checks.
 
-The Windows command guides Ubuntu/WSL2 preparation and requires Pixel, with no Hermes fallback. It installs missing WSL, Docker Desktop and Ubuntu after asking, continues by itself after the one restart, and opens Portal when done. See [Windows Quickstart](docs/WINDOWS-QUICKSTART.md).
+The Windows command guides Ubuntu/WSL2 preparation and requires Pixel. Fresh installs disable Hermes; reruns preserve a previously added Hermes selection. It installs missing WSL, Docker Desktop and Ubuntu after asking, continues by itself after the one restart, and opens Portal when done. See [Windows Quickstart](docs/WINDOWS-QUICKSTART.md).
 
 Useful install flags:
 
@@ -91,8 +78,8 @@ Useful install flags:
 | `--voice` | `-Voice` | Enable Whisper STT and Kokoro TTS |
 | `--workflows` | `-Workflows` | Enable n8n workflows |
 | `--rag` | `-Rag` | Enable Qdrant and embeddings |
-| `--pixel` | — | Require Pixel on a qualified Linux/systemd host |
-| `--no-pixel` | — | Disable Pixel and use the configured fallback |
+| `--pixel` | — | Require Pixel on an eligible host (native on macOS) |
+| `--no-pixel` | — | Opt out of Pixel on a fresh install; not a native macOS removal command |
 | `--no-hermes` | `-NoHermes` | Disable the Hermes fallback agent |
 | `--no-bootstrap` | `-NoBootstrap` | Wait for the full model instead of fast-start |
 | `--tier 3` | `-Tier 3` | Force a hardware/model tier |
@@ -115,9 +102,9 @@ cd $installDir
 ```
 
 Use `--keep-data` or `--keep-models` to preserve local state. `--keep-data`
-keeps only the `data` folder inside the install directory. It still deletes
-`.env` (your settings and generated secrets) and `config/`, and on Linux and
-macOS the backups in `~/.ods`. If you plan to reinstall over the kept data,
+keeps `data/`, `.backups/`, `presets/`, owned Docker volumes and update snapshots
+in `~/.ods` on the shell uninstall path. It still deletes `.env` (your settings
+and generated secrets) and `config/`. If you plan to reinstall over the kept data,
 copy those somewhere safe first and put `.env` back before running the
 installer; without it, the installer generates new secrets.
 
@@ -127,40 +114,39 @@ runtime folder is partial and `.\ods.ps1` is missing, run
 
 ## What Happens First
 
-Bootstrap mode is enabled by default when your selected full model is large.
-ODS downloads a small model first so you can start chatting quickly,
-then downloads and hot-swaps the full model in the background.
+Eligible llama.cpp installs start Qwen3.5 2B while a larger target downloads,
+then restart the model server on the verified full model. In-flight requests
+need a retry. Bootstrap is skipped for an already available target, offline or
+cloud mode, vLLM, and the host-native Windows model route.
 
-Pixel is installed automatically on qualified Ubuntu 24.04/26.04 or Debian 12
-PID1-systemd hosts. The Windows entry point explicitly requires Pixel in WSL2 and stops on failure. Other Linux entry points without `--pixel` may use the
-Hermes fallback on unsupported hosts. See [docs/PIXEL.md](docs/PIXEL.md). Hermes-enabled installs
-keep the bootstrap model at a 64K context floor, then promote the full local
-model target to 128K after the background swap.
+Pixel is the default on qualified Ubuntu 24.04/26.04 or Debian 12 with systemd,
+and on Apple Silicon through the native installer. The Windows entry point
+requires the qualified WSL2 path. Other supported Linux hosts can use Hermes;
+see [Pixel eligibility](docs/PIXEL.md).
 
-Check progress:
+The bootstrap context target is 64K. The full model keeps its selected context,
+not a universal 128K. If the Hermes 64K floor cannot fit, the installer retains
+a safe context and reports ODS Talk unavailable.
+
+Check progress on Linux/macOS, or in the Ubuntu shell on Windows:
 
 ```bash
 ods status
 tail -f ~/ods/logs/model-upgrade.log
 ```
 
-On Windows:
-
-```powershell
-cd $env:USERPROFILE\ods
-.\ods.ps1 status
-Get-Content .\logs\model-upgrade.log -Wait
-```
+The upgrade log applies only when a background model download was started.
 
 ## Open The UI
 
-- Chat UI: http://localhost:3000
-- Dashboard: http://localhost:3001
-- OpenCode IDE, when enabled: http://localhost:3003
+- **Portal**, on eligible installs: http://localhost:3001/pixel
+- **Dashboard:** http://localhost:3001
+- **Open WebUI**, when enabled: http://localhost:3000
+- **OpenCode IDE**, when enabled: http://localhost:3003
 
-Loopback-only installs open the Chat UI directly without an account. A
-network-bound or ODS proxy install keeps authentication enabled and prompts the
-first user to create the admin account.
+Fresh eligible Core installs use Portal. On Linux/macOS, add `--with-webui`
+if you also want Open WebUI. Loopback-only Open WebUI can open without an account. Network-bound
+or proxy installations retain its authentication and first-admin setup.
 
 ## Validate The Install
 
@@ -170,14 +156,8 @@ ods chat "Say exactly: ODS is ready."
 ods doctor
 ```
 
-On Windows:
-
-```powershell
-cd $env:USERPROFILE\ods
-.\ods.ps1 status
-.\ods.ps1 logs llm
-.\ods.ps1 report
-```
+On Windows, run the same `ods` commands inside the Ubuntu distribution used
+by the installer. `ods.ps1` belongs to the legacy native Windows installation.
 
 For a lower-level source-tree check on Linux/macOS, or inside Ubuntu for Windows/WSL:
 
@@ -189,32 +169,23 @@ cd ~/ods
 
 ## Test The Local API
 
-Use the port written to `.env`. Linux Docker installs commonly expose
-llama-server on `OLLAMA_PORT=11434`; macOS native Metal installs commonly use
-`8080`.
+Test a real completion with `ods chat` or Portal through the configured route.
+The authenticated OpenAI-compatible gateway is `http://localhost:4000/v1` and
+uses `LITELLM_KEY` from the installed `.env`.
 
-```bash
-cd ~/ods
-LLM_PORT="$(grep -E '^OLLAMA_PORT=' .env | tail -n1 | cut -d= -f2 | tr -d '\"')"
-LLM_MODEL="$(grep -E '^LLM_MODEL=' .env | tail -n1 | cut -d= -f2 | tr -d '\"')"
-
-curl "http://localhost:${LLM_PORT:-11434}/health"
-
-curl "http://localhost:${LLM_PORT:-11434}/v1/chat/completions" \
-  -H "Content-Type: application/json" \
-  -d "{
-    \"model\": \"${LLM_MODEL:-qwen3.5-2b}\",
-    \"messages\": [{\"role\": \"user\", \"content\": \"Hello from ODS\"}]
-  }"
-```
+Direct engine endpoints differ: Linux container llama-server normally publishes
+`11434`, native macOS uses `8080`, and Windows AMD uses an authenticated native
+endpoint selected during installation. Managed vLLM has no host port. See the
+[endpoint table](../README.md#after-installation) and platform quickstarts;
+do not assume `11434` reaches every backend.
 
 ## Hardware Tiers
 
 The installer auto-detects your GPU, memory, and platform, then picks an
-appropriate model and context window. The canonical tier tables live in:
+appropriate model and context window. The catalog targets and support classifications are documented in:
 
 - [README.md](README.md#hardware-tiers)
-- [HARDWARE-GUIDE.md](docs/HARDWARE-GUIDE.md)
+- [HARDWARE-GUIDE.md](docs/setup/HARDWARE-GUIDE.md)
 - [SUPPORT-MATRIX.md](docs/SUPPORT-MATRIX.md)
 
 Override detection only when you know the target tier:
@@ -231,8 +202,9 @@ Override detection only when you know the target tier:
 
 ### Out Of Memory
 
-Choose a lower tier and reinstall, or lower `CTX_SIZE` in `.env`. If Hermes is
-enabled, keep context at least `65536` or disable Hermes during install.
+Use Dashboard → Models to inspect fit and select a smaller GGUF model or context.
+Hermes needs `65536` tokens; if that cannot fit, ODS Talk is unavailable. For
+vLLM, follow the [managed engine guide](docs/setup/VLLM-SETUP.md).
 
 ### WebUI Shows No Models
 
@@ -241,7 +213,7 @@ downloading. Check:
 
 ```bash
 ods status
-docker compose logs llama-server
+ods logs llm
 ```
 
 ### Port Conflicts
@@ -249,12 +221,12 @@ docker compose logs llama-server
 Edit `.env` and restart:
 
 ```bash
-WEBUI_PORT=3001
+WEBUI_PORT=9090
 OLLAMA_PORT=11435
 ```
 
-If Ollama Desktop is already using `11434`, stop Ollama Desktop or choose a
-different `OLLAMA_PORT`.
+`OLLAMA_PORT` controls the Linux container llama-server host port; it does not
+move native inference or publish vLLM. Keep port `3001` for the Dashboard.
 
 ### Docker Desktop Not Running
 
@@ -262,7 +234,7 @@ Start Docker Desktop, wait until it reports ready, then rerun the installer.
 
 ## Manage The Stack
 
-Linux/macOS:
+Linux/macOS, or inside the Ubuntu shell on Windows:
 
 ```bash
 ods status
@@ -271,26 +243,15 @@ ods stop
 ods restart
 ods logs llm
 ods update
-./ods-uninstall.sh --force
 ```
 
-Windows:
-
-```powershell
-cd $env:USERPROFILE\ods
-.\ods.ps1 status
-.\ods.ps1 start
-.\ods.ps1 stop
-.\ods.ps1 restart
-.\ods.ps1 logs llm
-.\ods.ps1 update
-.\ods.ps1 uninstall --force
-```
+For an existing native macOS Portal installation, use the managed update path
+in [Pixel](docs/PIXEL.md); the base installer protects installed native state.
 
 ## Next Steps
 
 - Open the Dashboard at http://localhost:3001 to watch service health.
-- Use Hermes for local agent workflows, or disable it if you only want chat.
+- Open Portal on eligible hosts, or select Hermes for supported agent workflows.
 - Enable n8n workflows when you want automations.
 - Enable RAG when you want local document/vector search.
 - Read [MODEL-MANAGEMENT.md](docs/MODEL-MANAGEMENT.md) before swapping GGUFs.
