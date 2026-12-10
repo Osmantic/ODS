@@ -3784,7 +3784,16 @@ switch ($Command.ToLower()) {
         Invoke-Model -Action $action -SubArgs ($Arguments | Select-Object -Skip 1)
     }
     "chat"    { Invoke-Chat -Message ($Arguments -join " ") }
-    "update"  { Invoke-Update }
+    "update"  {
+        # Native Windows has no update preview. Refuse any option before
+        # Test-Install or a pull, so `update --dry-run` cannot update for real.
+        if ($Arguments -and $Arguments.Count -gt 0) {
+            Write-AIError "Unknown option for update: $($Arguments[0])"
+            Write-AI ".\ods.ps1 update takes no options. To preview an update inside WSL, run: ods update --dry-run"
+            exit 2
+        }
+        Invoke-Update
+    }
     "doctor"  { Invoke-Doctor }
     "repair"  { Invoke-Repair -Target ($Arguments | Select-Object -First 1) }
     "enable"  { Invoke-Enable -ServiceId (Get-ServiceIdArgument -Arguments $Arguments) }
