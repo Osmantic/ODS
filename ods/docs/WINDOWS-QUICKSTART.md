@@ -110,7 +110,6 @@ Do not run the PowerShell block in Bash.
 Open the printed dashboard URL, normally **http://localhost:3001**, check availability and send a message. **http://localhost:3000** is separate Open WebUI. Inside Ubuntu:
 
 ```bash
-cd ~/ods
 ods status
 sudo systemctl status openclaw-gateway.service pixel-ingress.service --no-pager
 ```
