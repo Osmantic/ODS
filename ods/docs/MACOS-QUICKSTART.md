@@ -110,7 +110,10 @@ in ODS. See [PIXEL.md](PIXEL.md) for eligibility and authority boundaries.
 
 ## Managing Your Stack
 
+Run these commands from the installation directory, not the source checkout. The example assumes the default location (`~/ods`).
+
 ```bash
+cd ~/ods
 ./ods-macos.sh status          # Health checks for all services
 ./ods-macos.sh stop            # Stop everything
 ./ods-macos.sh start           # Start everything
