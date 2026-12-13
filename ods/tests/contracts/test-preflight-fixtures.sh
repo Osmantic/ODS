@@ -68,9 +68,10 @@ scripts/preflight-engine.sh \
 blockers="$(json_summary_blockers "$tmpdir/windows-mvp-good.json")"
 assert_eq "$blockers" "0" "windows-mvp-good blockers"
 
-# macOS: the installer requires Apple Silicon. An empty --host-arch (what the
-# Linux CI simulation of installers/macos.sh passes) must not add a blocker.
-for macos_case in "macos-arm64-good:arm64:0" "macos-intel-blocked:x86_64:1" "macos-arch-unknown::0"; do
+# macOS: Apple Silicon and Intel (CPU inference, a warning) install; any other
+# Mac architecture is a blocker. An empty --host-arch (what the Linux CI
+# simulation of installers/macos.sh passes) must not add a blocker.
+for macos_case in "macos-arm64-good:arm64:0" "macos-intel-cpu:x86_64:0" "macos-arch-other-blocked:ppc64:1" "macos-arch-unknown::0"; do
   IFS=: read -r case_name host_arch expected <<<"$macos_case"
   echo "[contract] preflight fixture: $case_name"
   scripts/preflight-engine.sh \

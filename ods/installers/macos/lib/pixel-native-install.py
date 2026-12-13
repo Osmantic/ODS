@@ -5,16 +5,17 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_REF = '3d2acd8f22a53d28b36b7e6ee017bb3143dc428b'
 INGRESS_IMAGE = 'node:24-bookworm-slim'
+PINNED_NODE_TOOLS = 'data/pixel-native-tools'
 FRAGMENTS = ('extensions/services/pixel-model-relay/compose.yaml.disabled',
     'extensions/services/pixel-edge/compose.yaml.disabled',
     'installers/macos/pixel-native.compose.yaml.disabled')
@@ -38,7 +39,10 @@ NATIVE_RESIDUE_PATHS = tuple(Path(value) for value in (
 ))
 RETAINED_OPS_HOME = Path('/private/var/lib/pixel-ops-broker')
 ERROR_GUIDANCE = {
-    'native-apple-silicon-owner-required': 'Run as the signed-in owner on Apple Silicon, not with sudo.',
+    # The code name is historical: it now covers native Apple Silicon (arm64)
+    # and Intel (x86_64) Macs, and still rejects sudo, Rosetta and other hosts.
+    'native-apple-silicon-owner-required':
+        'Run as the signed-in owner on an Apple Silicon or Intel Mac (natively, not under Rosetta), not with sudo.',
     'existing-native-pixel-requires-migration-or-recovery':
         'Existing native Pixel state was found. This initial-install path cannot migrate or resume it; leave it intact.',
     'native-node-or-homebrew-required': 'Install native Node.js 22+ with npm, or Homebrew for automatic Node setup.',
@@ -63,7 +67,8 @@ ERROR_GUIDANCE = {
         'Keep Pixel state intact. Need help? https://discord.gg/4ntNp9MAwC',
     'native-sandbox-execution-proof-failed':
         'The agent sandbox image failed its offline check: workspace write, the pinned Node.js for '
-        'linux/arm64, and no npm, npx or corepack. Check that Docker runs linux/arm64 images, remove '
+        "this Mac's Linux platform (linux/arm64 on Apple Silicon, linux/amd64 on Intel), and no npm, "
+        'npx or corepack. Check that Docker runs images for that platform, remove '
         'the ods-pixel-native-sandbox image for this Pixel version (docker image ls '
         'ods-pixel-native-sandbox), then run the installer or update again. Keep Pixel state intact. '
         'Need help? https://discord.gg/4ntNp9MAwC',
@@ -89,7 +94,8 @@ INSTALL_PHASE_GUIDANCE = {
     'base-compose-config': 'Check that Docker Compose can resolve the selected base stack.',
     'native-node-tools': 'Check native Node.js, npm and Homebrew availability.',
     'ingress-image-download': 'Check Docker image-download connectivity and available disk space.',
-    'ingress-image-inspect': 'Check that the downloaded ingress image is available for Linux ARM64.',
+    'ingress-image-inspect': "Check that the downloaded ingress image is available for this Mac's Linux "
+        'platform (linux/arm64 on Apple Silicon, linux/amd64 on Intel).',
     'ingress-runtime-probe': 'Check that Docker can run the downloaded ingress image.',
     'native-preparation': 'Keep any native Pixel state and preparation receipts that were created.',
     'native-activation': 'Keep native Pixel state and its preparation/activation receipts intact.',
@@ -116,6 +122,29 @@ def helper(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+_ARCH = None
+
+
+def native_arch():
+    """Load the shared host-architecture map on first use.
+
+    Lazy, because the Compose resolver imports this module for FRAGMENTS
+    without needing the rest of the native installer beside it.
+    """
+    global _ARCH
+    if _ARCH is None:
+        _ARCH = helper('arch')
+    return _ARCH
+
+
+def host_target():
+    """Return this Mac's native (node_arch, docker_platform, image_arch)."""
+    try:
+        return native_arch().host_target()
+    except ValueError as error:
+        raise ValueError('native-apple-silicon-owner-required') from error
 
 
 def command(args, *, env=None, timeout=60):
@@ -169,8 +198,9 @@ def retained_identity_only(*, empty_home=False, prompt_for_sudo=False):
 
 
 def preflight(install_dir, *, prompt_for_sudo=False):
-    if sys.platform != 'darwin' or platform.machine() != 'arm64' or os.geteuid() == 0:
+    if sys.platform != 'darwin' or os.geteuid() == 0:
         raise ValueError('native-apple-silicon-owner-required')
+    host_target()
     install_dir = Path(install_dir)
     if not install_dir.is_absolute():
         raise ValueError('absolute-ods-installation-required')
@@ -192,7 +222,26 @@ def preflight(install_dir, *, prompt_for_sudo=False):
     return install_dir
 
 
-def node_tools():
+def pinned_node_tools(install_dir):
+    """Return node and npm from the pinned archive, kept inside the installation.
+
+    Preparation records this Node's path, so it has to outlive this process.
+    """
+    tools = Path(install_dir) / PINNED_NODE_TOOLS
+    if not tools.is_dir():
+        tools.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix='.pixel-native-tools-', dir=tools.parent))
+        try:
+            helper('node').acquire_tools(staging)
+            os.rename(staging, tools)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+    return tools / 'node', tools / 'lib/node_modules/npm/bin/npm-cli.js'
+
+
+def node_tools(install_dir):
+    node_arch = host_target().node_arch
     node, npm = shutil.which('node'), shutil.which('npm')
     def usable(node, npm):
         if not node or not npm:
@@ -200,7 +249,7 @@ def node_tools():
         try:
             data = json.loads(command([node, '-p',
                 'JSON.stringify({platform:process.platform,arch:process.arch,major:Number(process.versions.node.split(".")[0]),execPath:process.execPath})']))
-            if data['platform'] != 'darwin' or data['arch'] != 'arm64' or data['major'] < 22:
+            if data['platform'] != 'darwin' or data['arch'] != node_arch or data['major'] < 22:
                 return False
             actual_node = Path(data['execPath']).resolve(strict=True)
             actual_npm = Path(npm).resolve(strict=True)
@@ -217,12 +266,17 @@ def node_tools():
             return False
     selected = usable(node, npm)
     if not selected:
-        brew = shutil.which('brew')
-        if not brew:
-            raise ValueError('native-node-or-homebrew-required')
-        command([brew, 'install', 'node@24'], timeout=1800)
-        prefix = Path(command([brew, '--prefix', 'node@24']))
-        node, npm = prefix / 'bin/node', prefix / 'bin/npm'
+        if node_arch == 'x64':
+            # Homebrew has no node@24 bottle for Intel Macs: installing it compiles
+            # Node and its dependencies from source, past the 30-minute limit below.
+            node, npm = pinned_node_tools(install_dir)
+        else:
+            brew = shutil.which('brew')
+            if not brew:
+                raise ValueError('native-node-or-homebrew-required')
+            command([brew, 'install', 'node@24'], timeout=1800)
+            prefix = Path(command([brew, '--prefix', 'node@24']))
+            node, npm = prefix / 'bin/node', prefix / 'bin/npm'
         selected = usable(node, npm)
         if not selected:
             raise ValueError('native-node-qualification-failed')
@@ -255,6 +309,7 @@ def native_docker_binary(binary):
 def install(*, install_dir, ods_source, compose_files, ref=DEFAULT_REF, prompt_for_sudo=False):
     with installation_phase('installation-inputs'):
         install_dir = preflight(install_dir, prompt_for_sudo=prompt_for_sudo).resolve(strict=True)
+        target = host_target()
         if not re.fullmatch('[a-f0-9]{40}', ref):
             raise ValueError('exact-pixel-source-ref-required')
         paths = [Path(path).resolve(strict=True) for path in compose_files]
@@ -294,12 +349,13 @@ def install(*, install_dir, ods_source, compose_files, ref=DEFAULT_REF, prompt_f
         if not {'dashboard-api', 'model-router'} <= set(stack.get('services', {})):
             raise ValueError('native-base-services-required')
     with installation_phase('native-node-tools'):
-        node, npm = node_tools()
+        node, npm = node_tools(install_dir)
     with installation_phase('ingress-image-download'):
-        command([docker, 'pull', '--platform', 'linux/arm64', INGRESS_IMAGE], env=env, timeout=600)
+        command([docker, 'pull', '--platform', target.docker_platform, INGRESS_IMAGE], env=env, timeout=600)
     with installation_phase('ingress-image-inspect'):
         images = json.loads(command([docker, 'image', 'inspect', INGRESS_IMAGE], env=env))
-        if len(images) != 1 or images[0].get('Architecture') != 'arm64' or images[0].get('Os') != 'linux':
+        if (len(images) != 1 or images[0].get('Architecture') != target.image_arch
+                or images[0].get('Os') != 'linux'):
             raise ValueError('native-ingress-image-platform-mismatch')
         image = images[0]['Id']
         if not re.fullmatch('sha256:[a-f0-9]{64}', image):
@@ -308,7 +364,8 @@ def install(*, install_dir, ods_source, compose_files, ref=DEFAULT_REF, prompt_f
         command([docker, 'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
             '--security-opt', 'no-new-privileges:true', '--user', str(os.getuid()) + ':' + str(os.getgid()),
             '--entrypoint', 'node', image, '-e',
-            'if(process.platform!=="linux"||process.arch!=="arm64"||Number(process.versions.node.split(".")[0])<22)process.exit(1)'], env=env)
+            'if(process.platform!=="linux"||process.arch!==' + json.dumps(target.node_arch)
+            + '||Number(process.versions.node.split(".")[0])<22)process.exit(1)'], env=env)
     with installation_phase('native-preparation'):
         root = install_dir / 'data/pixel-native'
         root.mkdir(mode=0o700)

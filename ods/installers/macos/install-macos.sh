@@ -1259,15 +1259,31 @@ fi
 ai_ok "macOS version OK"
 
 # Apple Silicon check
+MACOS_SELECTOR_BACKEND="apple"
+MACOS_SELECTOR_MEMORY_TYPE="unified"
 get_apple_silicon_info
-if ! $APPLE_IS_APPLE_SILICON; then
-    ai_err "Apple Silicon (arm64) is required. Detected: ${APPLE_ARCH}"
-    ai_err "Intel Macs do not have Metal GPU acceleration needed for local inference."
+if $APPLE_IS_INTEL_MAC; then
+    info_box "Chip:" "${APPLE_CHIP}"
+    ai_ok "Intel Mac detected (${APPLE_PHYSICAL_CORES} CPU cores)"
+    ai_warn "Intel Macs run the local model on the CPU, which is much slower than Apple Silicon."
+    ai "  For fast replies, connect a remote model later in Settings > Remote model."
+    # CPU inference: no GPU offload, one thread per physical core (hyper-threads
+    # make llama.cpp slower, not faster).
+    N_GPU_LAYERS="${N_GPU_LAYERS:-0}"
+    if [[ -z "${LLAMA_THREADS:-}" && "$APPLE_PHYSICAL_CORES" -gt 0 ]]; then
+        LLAMA_THREADS="$APPLE_PHYSICAL_CORES"
+    fi
+    # Intel RAM is not GPU memory: size models as a CPU host does.
+    MACOS_SELECTOR_BACKEND="cpu"
+    MACOS_SELECTOR_MEMORY_TYPE="discrete"
+elif ! $APPLE_IS_APPLE_SILICON; then
+    ai_err "Apple Silicon (arm64) or an Intel Mac (x86_64) is required. Detected: ${APPLE_ARCH}"
     exit 1
+else
+    info_box "Chip:" "${APPLE_CHIP}"
+    info_box "Variant:" "${APPLE_CHIP_VARIANT}"
+    ai_ok "Apple Silicon detected"
 fi
-info_box "Chip:" "${APPLE_CHIP}"
-info_box "Variant:" "${APPLE_CHIP_VARIANT}"
-ai_ok "Apple Silicon detected"
 
 # Docker engine (Docker Desktop, Colima, Rancher Desktop, OrbStack, or a
 # forwarded socket are all acceptable — see lib/detection.sh).
@@ -1457,12 +1473,18 @@ get_system_ram_gb
 
 info_box "Chip:" "${APPLE_CHIP}"
 info_box "Variant:" "${APPLE_CHIP_VARIANT}"
-info_box "RAM:" "${SYSTEM_RAM_GB} GB (unified memory = effective VRAM)"
-info_box "P-Cores:" "${APPLE_PERF_CORES}"
-info_box "E-Cores:" "${APPLE_EFF_CORES}"
-info_box "GPU Cores:" "${APPLE_GPU_CORES}"
-info_box "Neural Engine:" "${APPLE_HAS_NEURAL_ENGINE}"
-info_box "Backend:" "apple (Metal)"
+if $APPLE_IS_INTEL_MAC; then
+    info_box "RAM:" "${SYSTEM_RAM_GB} GB (system memory)"
+    info_box "CPU Cores:" "${APPLE_PHYSICAL_CORES}"
+    info_box "Backend:" "CPU (llama.cpp, ${LLAMA_THREADS:-auto} threads)"
+else
+    info_box "RAM:" "${SYSTEM_RAM_GB} GB (unified memory = effective VRAM)"
+    info_box "P-Cores:" "${APPLE_PERF_CORES}"
+    info_box "E-Cores:" "${APPLE_EFF_CORES}"
+    info_box "GPU Cores:" "${APPLE_GPU_CORES}"
+    info_box "Neural Engine:" "${APPLE_HAS_NEURAL_ENGINE}"
+    info_box "Backend:" "apple (Metal)"
+fi
 
 # Auto-select tier (or use override)
 if $CLOUD_MODE; then
@@ -1511,8 +1533,8 @@ if [[ "${ODS_DISABLE_CATALOG_MODEL_SELECTOR:-false}" != "true" && "$SELECTED_TIE
             _selector_max_size_mb="${LLM_MODEL_SIZE_MB:-0}"
             _selector_env="$("$_selector_python" "$_selector_script" \
                 --catalog "$_selector_catalog" \
-                --backend "apple" \
-                --memory-type "unified" \
+                --backend "${MACOS_SELECTOR_BACKEND:-apple}" \
+                --memory-type "${MACOS_SELECTOR_MEMORY_TYPE:-unified}" \
                 --vram-mb "0" \
                 --ram-gb "${SYSTEM_RAM_GB:-0}" \
                 --profile "${MODEL_PROFILE_EFFECTIVE:-${MODEL_PROFILE:-qwen}}" \
@@ -1537,7 +1559,7 @@ if [[ "${ODS_DISABLE_CATALOG_MODEL_SELECTOR:-false}" != "true" && "$SELECTED_TIE
 fi
 if [[ -n "${LLAMA_CPP_RELEASE_TAG_OVERRIDE:-}" ]]; then
     LLAMA_CPP_RELEASE_TAG="$LLAMA_CPP_RELEASE_TAG_OVERRIDE"
-    LLAMA_CPP_MACOS_ASSET="llama-${LLAMA_CPP_RELEASE_TAG}-bin-macos-arm64.tar.gz"
+    LLAMA_CPP_MACOS_ASSET="llama-${LLAMA_CPP_RELEASE_TAG}-bin-macos-${LLAMA_CPP_MACOS_ARCH:-arm64}.tar.gz"
     LLAMA_CPP_MACOS_URL="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_CPP_RELEASE_TAG}/${LLAMA_CPP_MACOS_ASSET}"
 fi
 ai_ok "Selected tier: ${SELECTED_TIER} (${TIER_NAME})"
@@ -1695,8 +1717,8 @@ if $ENABLE_HERMES && ! $CLOUD_MODE; then
             && "${ODS_DISABLE_CATALOG_MODEL_SELECTOR:-false}" != "true" ]]; then
             _hermes_selector_args=(
                 --catalog "$_selector_catalog"
-                --backend "apple"
-                --memory-type "unified"
+                --backend "${MACOS_SELECTOR_BACKEND:-apple}"
+                --memory-type "${MACOS_SELECTOR_MEMORY_TYPE:-unified}"
                 --vram-mb "0"
                 --ram-gb "${SYSTEM_RAM_GB:-0}"
                 --profile "${MODEL_PROFILE_EFFECTIVE:-${MODEL_PROFILE:-qwen}}"
@@ -2437,6 +2459,9 @@ else
             --n-gpu-layers "$_gpu_layers"
             --metrics
         )
+        # Intel Macs run on the CPU; llama.cpp's own default can oversubscribe.
+        _threads="$(read_env_value "$INSTALL_DIR/.env" "LLAMA_THREADS")"
+        [[ "$_threads" =~ ^[1-9][0-9]*$ ]] && _llama_args+=(--threads "$_threads")
         if [[ "$MACOS_NATIVE_PROFILE" == true ]]; then
             _llama_args+=(--reasoning-format "$_reasoning_fmt" "${MACOS_NATIVE_PROFILE_ARGS[@]}")
         else

@@ -2363,6 +2363,8 @@ elif [[ -f "$INSTALL_DIR/data/.llama-server.pid" ]]; then
                 --n-gpu-layers "$_gpu_layers"
                 --metrics
             )
+            _threads=$(grep '^LLAMA_THREADS=' "$ENV_FILE" 2>/dev/null | cut -d= -f2 | tr -d '"' || echo "")
+            [[ "$_threads" =~ ^[1-9][0-9]*$ ]] && _llama_args+=(--threads "$_threads")
             [[ -n "$_flash_attn" ]] && _llama_args+=(--flash-attn "$_flash_attn")
             [[ -n "$_cache_type_k" ]] && _llama_args+=(--cache-type-k "$_cache_type_k")
             [[ -n "$_cache_type_v" ]] && _llama_args+=(--cache-type-v "$_cache_type_v")
@@ -2424,6 +2426,7 @@ elif [[ -f "$INSTALL_DIR/data/.llama-server.pid" ]]; then
                             --model "$_old_model_path" \
                             --ctx-size "$_ctx_size" \
                             --n-gpu-layers "$_gpu_layers" \
+                            ${_threads:+--threads "$_threads"} \
                             --reasoning-format "${_reasoning_fmt:-none}" \
                             --metrics; then
                         _rollback_ok=true

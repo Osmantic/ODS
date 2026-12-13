@@ -24,6 +24,18 @@ get_apple_silicon_info() {
     APPLE_CHIP=""
     APPLE_CHIP_VARIANT=""
     APPLE_IS_APPLE_SILICON=false
+    APPLE_IS_INTEL_MAC=false
+    APPLE_PHYSICAL_CORES=$(sysctl -n hw.physicalcpu 2>/dev/null || echo "0")
+    [[ "$APPLE_PHYSICAL_CORES" =~ ^[0-9]+$ ]] || APPLE_PHYSICAL_CORES=0
+
+    if [[ "$arch" == "x86_64" ]]; then
+        # Intel Macs have no unified memory, and llama.cpp's Metal backend is
+        # slower than the CPU on their AMD/Intel GPUs, so inference runs on the CPU.
+        APPLE_IS_INTEL_MAC=true
+        APPLE_CHIP=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo "Intel")
+        APPLE_CHIP_VARIANT="intel"
+        return
+    fi
 
     if [[ "$arch" != "arm64" ]]; then
         return

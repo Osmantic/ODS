@@ -865,6 +865,8 @@ start_native_llama() {
         --n-gpu-layers "$gpu_layers"
         --metrics
     )
+    # Intel Macs run on the CPU; llama.cpp's own default can oversubscribe.
+    [[ "${ENV_LLAMA_THREADS:-}" =~ ^[1-9][0-9]*$ ]] && llama_args+=(--threads "$ENV_LLAMA_THREADS")
     if [[ "$MACOS_NATIVE_PROFILE" == true ]]; then
         llama_args+=(--reasoning-format "$reasoning_fmt" "${MACOS_NATIVE_PROFILE_ARGS[@]}")
     else

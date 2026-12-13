@@ -3,15 +3,17 @@
 
 macos_llama_asset_sha256() {
     # Independently hashed release assets; keep pins paired with tier-map releases.
-    # llama-<tag>-bin-macos-arm64.tar.gz from github.com/ggml-org/llama.cpp
+    # llama-<tag>-bin-macos-<arch>.tar.gz from github.com/ggml-org/llama.cpp
     # releases. Each digest matches the asset digest GitHub publishes for the
     # release and a separate download hashed with sha256sum.
-    case "$1" in
+    case "${2:-arm64}:$1" in
         # Previous default pin, kept so rolling constants.sh back needs no new digest.
-        b8210) printf '%s\n' '8cc228499f05adb69b92462f8060448bec75a7ba406f03c1fca8e628b4ff5c91' ;;
+        arm64:b8210) printf '%s\n' '8cc228499f05adb69b92462f8060448bec75a7ba406f03c1fca8e628b4ff5c91' ;;
         # Default pin (constants.sh); tag commit d4b0c22f9e67, 8,593,054 bytes.
-        b9014) printf '%s\n' '565aecda0838daa433f363ae9a1c9ed6c94831de3fd093cb08179a5a3fd4f22d' ;;
-        *) ai_err "No trusted checksum for llama.cpp release $1."; return 1 ;;
+        arm64:b9014) printf '%s\n' '565aecda0838daa433f363ae9a1c9ed6c94831de3fd093cb08179a5a3fd4f22d' ;;
+        # Intel Macs (CPU build, no Metal); same tag commit, 8,624,267 bytes.
+        x64:b9014) printf '%s\n' 'd5dbcb8719e076bae6f36cd70b0995a179eb83ad745ecc18b2e0de11bc33c0a9' ;;
+        *) ai_err "No trusted checksum for llama.cpp release $1 (${2:-arm64})."; return 1 ;;
     esac
 }
 
@@ -41,16 +43,17 @@ macos_install_native_llama() (
     # Subshell traps clean only this invocation's directories, without replacing
     # caller traps. Do not use shared archive caches, including old .part files.
     local binary="$1" release="$2" asset="$3" url="$4"
-    local destination expected temporary archive extracted found found_dir brew_binary
+    local destination expected temporary archive extracted found found_dir brew_binary asset_arch
     if [[ -x "$binary" ]]; then
         ai_ok "llama-server already present"
         return 0
     fi
-    [[ "$asset" == "llama-${release}-bin-macos-arm64.tar.gz" ]] || {
-        ai_err "Unexpected llama-server asset name."
-        return 1
-    }
-    expected="$(macos_llama_asset_sha256 "$release")" || return 1
+    case "$asset" in
+        "llama-${release}-bin-macos-arm64.tar.gz") asset_arch="arm64" ;;
+        "llama-${release}-bin-macos-x64.tar.gz") asset_arch="x64" ;;
+        *) ai_err "Unexpected llama-server asset name."; return 1 ;;
+    esac
+    expected="$(macos_llama_asset_sha256 "$release" "$asset_arch")" || return 1
     temporary="$(umask 077; mktemp -d /tmp/ods-llama.XXXXXXXXXX)" || return 1
     trap 'rm -rf -- "$temporary"' EXIT
     # Bash 3.2 can skip EXIT when a signal trap exits a function subshell.
@@ -61,7 +64,7 @@ macos_install_native_llama() (
     archive="$temporary/$asset"
     destination="$(dirname "$binary")"
 
-    if download_with_progress "$url" "$archive" "Downloading llama-server (Metal)"; then
+    if download_with_progress "$url" "$archive" "Downloading llama-server ($([[ "$asset_arch" == x64 ]] && echo CPU || echo Metal))"; then
         # Never fall back to another route after an integrity failure.
         _macos_verify_runtime_archive "$archive" "$expected" || return 1
         extracted="$(mktemp -d "$temporary/extract.XXXXXXXXXX")" || return 1
