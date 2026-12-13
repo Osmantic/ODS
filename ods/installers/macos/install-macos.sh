@@ -1533,8 +1533,8 @@ if [[ "${ODS_DISABLE_CATALOG_MODEL_SELECTOR:-false}" != "true" && "$SELECTED_TIE
             _selector_max_size_mb="${LLM_MODEL_SIZE_MB:-0}"
             _selector_env="$("$_selector_python" "$_selector_script" \
                 --catalog "$_selector_catalog" \
-                --backend "$MACOS_SELECTOR_BACKEND" \
-                --memory-type "$MACOS_SELECTOR_MEMORY_TYPE" \
+                --backend "${MACOS_SELECTOR_BACKEND:-apple}" \
+                --memory-type "${MACOS_SELECTOR_MEMORY_TYPE:-unified}" \
                 --vram-mb "0" \
                 --ram-gb "${SYSTEM_RAM_GB:-0}" \
                 --profile "${MODEL_PROFILE_EFFECTIVE:-${MODEL_PROFILE:-qwen}}" \
@@ -1717,8 +1717,8 @@ if $ENABLE_HERMES && ! $CLOUD_MODE; then
             && "${ODS_DISABLE_CATALOG_MODEL_SELECTOR:-false}" != "true" ]]; then
             _hermes_selector_args=(
                 --catalog "$_selector_catalog"
-                --backend "$MACOS_SELECTOR_BACKEND"
-                --memory-type "$MACOS_SELECTOR_MEMORY_TYPE"
+                --backend "${MACOS_SELECTOR_BACKEND:-apple}"
+                --memory-type "${MACOS_SELECTOR_MEMORY_TYPE:-unified}"
                 --vram-mb "0"
                 --ram-gb "${SYSTEM_RAM_GB:-0}"
                 --profile "${MODEL_PROFILE_EFFECTIVE:-${MODEL_PROFILE:-qwen}}"
