@@ -1423,6 +1423,18 @@ SERVICE_PORT_DEFAULTS
     fi
     # Owner-card gating is opt-in; a rerun must not silently turn it back off.
     HERMES_REQUIRE_OWNER_CARD_VALUE="$(_env_get_explicit_first HERMES_REQUIRE_OWNER_CARD false)"
+    # The web-search bypass is an owner opt-in; a rerun must keep it.
+    _phase06_web_search_bypass_value() {
+        local value
+        value="$(_env_get_explicit_first BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL false)"
+        case "$value" in
+            [Tt][Rr][Uu][Ee]) BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL_VALUE=true ;;
+            [Ff][Aa][Ll][Ss][Ee]) BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL_VALUE=false ;;
+            *) error "BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL must be true or false." ;;
+        esac
+    }
+    _phase06_web_search_bypass_value
+    unset -f _phase06_web_search_bypass_value
     LLM_API_URL="$LLM_API_URL_VALUE"
     HERMES_LLM_BASE_URL="$HERMES_LLM_BASE_URL_VALUE"
     HERMES_LLM_API_KEY="$HERMES_LLM_API_KEY_VALUE"
@@ -1941,6 +1953,7 @@ ODS_DEVICE_NAME=$(dotenv_value "${ODS_DEVICE_NAME}")
 # Loopback installs open directly. Network-bound installs require a login.
 WEBUI_AUTH=$(dotenv_value "${WEBUI_AUTH}")
 ENABLE_WEB_SEARCH=${ENABLE_WEB_SEARCH:-true}
+BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL=$(dotenv_value "${BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL_VALUE}")
 WEB_SEARCH_ENGINE=searxng
 
 #=== n8n Settings ===
