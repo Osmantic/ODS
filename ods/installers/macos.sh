@@ -48,7 +48,7 @@ PREFLIGHT_HOST_ARCH=""
 if [[ "$ARCH" == "arm64" ]]; then
     echo "[OK] Apple Silicon detected: $ARCH"
 elif [[ "$HOST_OS" == "Darwin" ]]; then
-    echo "[WARN] Intel Mac detected ($ARCH): the macOS installer requires Apple Silicon (arm64)."
+    echo "[WARN] Intel Mac detected ($ARCH): the local model runs on the CPU and replies are slow."
 else
     echo "[WARN] Non-Apple-Silicon architecture detected: $ARCH"
 fi

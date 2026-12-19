@@ -200,6 +200,13 @@ auto_select_tier() {
     local ram_gb="$1"
     local chip_variant="${2:-base}"
 
+    if [[ "$chip_variant" == "intel" ]]; then
+        # Intel Macs run on the CPU, where speed, not memory, is the limit:
+        # the 2B model writes ~18 tokens/s on a 6-core i7; larger ones crawl.
+        echo "0"
+        return
+    fi
+
     if [[ "$ram_gb" -ge 64 ]]; then
         echo "4"
     elif [[ "$ram_gb" -ge 48 ]]; then

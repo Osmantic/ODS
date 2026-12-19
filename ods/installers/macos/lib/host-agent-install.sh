@@ -172,9 +172,11 @@ AGENT_PLIST_EOF
         return 1
     fi
 
-    # Recovery pins a verified socket. launchd does not inherit that environment;
-    # without this, model/extension actions could use a different Docker engine.
-    if [[ -n "${DOCKER_HOST:-}" ]]; then
+    # Recovery pins a verified socket, and an install can name a non-default
+    # context (e.g. a second Colima profile). launchd does not inherit that
+    # environment; without this, model/extension actions could use a different
+    # Docker engine.
+    if [[ -n "${DOCKER_HOST:-}" || -n "${DOCKER_CONTEXT:-}" ]]; then
         if ! "$AGENT_PYTHON" - "$ODS_AGENT_PLIST" <<'AGENT_DOCKER_ENV_PY'
 import os
 from pathlib import Path

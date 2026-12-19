@@ -21864,6 +21864,10 @@ def _launch_native_llama_server(env_path: Path, llama_bin: Path, llama_log: Path
         "--n-gpu-layers", gpu_layers,
         "--parallel", env.get("LLAMA_PARALLEL", "1"),
     ]
+    # Intel Macs run on the CPU; llama.cpp's own default can oversubscribe.
+    threads = env.get("LLAMA_THREADS", "").strip()
+    if threads.isdigit() and int(threads) > 0:
+        args.extend(["--threads", threads])
     fit = profile.get("memoryQualification") if profile else None
     if isinstance(fit, dict):
         # A memory-qualified native profile was measured with its vision

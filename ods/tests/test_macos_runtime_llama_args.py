@@ -391,7 +391,7 @@ macos_resolve_checkpoint_args "$INSTALL" "$RUNTIME" none
             'source "$ROOT/installers/macos/lib/native-model.sh"\n'
             + self.STUBS +
             'eval "$(awk \'/^native_llama_receipt_identity\\(\\)/ {p=1} /^stop_native_llama\\(\\)/ {p=0} p\' "$ROOT/installers/macos/ods-macos.sh")"\n'
-            'read_ods_env() { ENV_ODS_MODE=local; ENV_CTX_SIZE=8192; ENV_LLAMA_REASONING="$(read_env_value "$INSTALL/.env" LLAMA_REASONING)"; }\n'
+            'read_ods_env() { ENV_ODS_MODE=local; ENV_CTX_SIZE=8192; ENV_LLAMA_REASONING="$(read_env_value "$INSTALL/.env" LLAMA_REASONING)"; ENV_LLAMA_THREADS="$(read_env_value "$INSTALL/.env" LLAMA_THREADS)"; }\n'
             "macos_configure_llm_bridge_from_env() { :; }\n"
             "get_native_llama_status() { NATIVE_LLAMA_RUNNING=false; NATIVE_LLAMA_HEALTHY=true; NATIVE_LLAMA_PID=4242; NATIVE_LLAMA_IDENTITY='[4242,1,2,501,20,501,20,501,20,\"/fixture/runtime\"]'; }\n"
             "stop_native_llama() { :; }\n"
@@ -412,6 +412,7 @@ macos_resolve_checkpoint_args "$INSTALL" "$RUNTIME" none
                 self.assert_argv(self.run_bash(script), release)
         (self.install / ".env").write_text(self.ENV + "LLAMA_SPEC_TYPE=none\n")
         self.assert_argv(self.run_bash(script), "b9014", spec=False)
+        self.assert_threads(script)
 
     def test_installer_launch(self):
         source = (ROOT / "installers/macos/install-macos.sh").read_text(encoding="utf-8")
@@ -439,6 +440,7 @@ macos_resolve_checkpoint_args "$INSTALL" "$RUNTIME" none
             with self.subTest(release=release, reasoning="Off"):
                 self.use_runtime(release)
                 self.assert_argv(self.run_bash(script), release)
+        self.assert_threads(script)
         # Explicit UBATCH reaches the installer launch argv on a supporting runtime.
         self.use_runtime("b9014")
         (self.install / ".env").write_text(self.ENV + "LLAMA_ARG_UBATCH=128\n")
@@ -462,6 +464,15 @@ macos_resolve_checkpoint_args "$INSTALL" "$RUNTIME" none
         (self.install / ".env").write_text(self.ENV + "LLAMA_ARG_UBATCH=256\n")
         argv = self.run_bash(script)
         self.assertEqual(argv[argv.index("--ubatch-size") + 1], "256")
+
+    def assert_threads(self, script):
+        # Intel Macs set LLAMA_THREADS; anything but a positive count is ignored.
+        self.use_runtime("b9014")
+        for value, expected in (("6", ["6"]), ("", []), ("0", []), ("auto", [])):
+            with self.subTest(threads=value):
+                (self.install / ".env").write_text(self.ENV + f"LLAMA_THREADS={value}\n")
+                argv = self.run_bash(script)
+                self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--threads"], expected)
 
     def test_bootstrap_full_model_swap(self):
         source = (ROOT / "scripts/bootstrap-upgrade.sh").read_text(encoding="utf-8")

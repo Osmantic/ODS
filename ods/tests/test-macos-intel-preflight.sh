@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# installers/macos.sh must report an Intel Mac as a preflight blocker.
+# installers/macos.sh must report the real Mac architecture to the engine.
 #
-# The macOS installer requires Apple Silicon (install-macos.sh exits on
-# x86_64), but the preflight/doctor wrapper used to warn about the
-# architecture and then hand the engine a hard-coded Apple Silicon profile,
-# so an Intel Mac got a report with no blocker for the one thing that will
-# stop the install. The wrapper now passes the real host architecture to the
-# engine on Darwin only; the Linux CI simulation passes an empty value and
-# must keep getting no architecture blocker.
+# Intel Macs are supported with CPU inference, so the engine reports them as a
+# warning, not a blocker; any other Mac architecture stays a blocker. The
+# wrapper passes the real host architecture to the engine on Darwin only; the
+# Linux CI simulation passes an empty value and must get no architecture check.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -133,31 +130,43 @@ fi
 REAL="$TMP_ROOT/real"; make_tree "$REAL" real
 
 run_wrapper "$REAL" Darwin x86_64
-if has "$WRAPPER_OUT" 'BLOCKER: Intel Mac (x86_64) is not supported'; then
-    pass "real engine, Darwin/x86_64: report carries the Intel Mac blocker"
+if has "$WRAPPER_OUT" 'WARN: Intel Mac detected (x86_64)'; then
+    pass "real engine, Darwin/x86_64: report carries the Intel Mac CPU warning"
 else
-    fail "real engine, Darwin/x86_64: report must carry the Intel Mac blocker"
+    fail "real engine, Darwin/x86_64: report must carry the Intel Mac CPU warning"
+fi
+if has "$WRAPPER_OUT" 'BLOCKER: Unsupported Mac architecture'; then
+    fail "real engine, Darwin/x86_64: Intel Macs must not be blocked"
+else
+    pass "real engine, Darwin/x86_64: no architecture blocker"
+fi
+
+run_wrapper "$REAL" Darwin ppc64
+if has "$WRAPPER_OUT" 'BLOCKER: Unsupported Mac architecture (ppc64)'; then
+    pass "real engine, Darwin/ppc64: report carries the architecture blocker"
+else
+    fail "real engine, Darwin/ppc64: report must carry the architecture blocker"
 fi
 if [[ "$WRAPPER_RC" -eq 2 ]]; then
-    pass "real engine, Darwin/x86_64: wrapper exits 2 on the blocker"
+    pass "real engine, Darwin/ppc64: wrapper exits 2 on the blocker"
 else
-    fail "real engine, Darwin/x86_64: wrapper should exit 2 (got $WRAPPER_RC)"
+    fail "real engine, Darwin/ppc64: wrapper should exit 2 (got $WRAPPER_RC)"
 fi
 
 # Disk/RAM on the host running this test may add their own blockers, so only
 # assert the architecture outcome for the remaining cases.
 run_wrapper "$REAL" Darwin arm64
-if has "$WRAPPER_OUT" 'Intel Mac'; then
-    fail "real engine, Darwin/arm64: no Intel Mac blocker expected"
+if has "$WRAPPER_OUT" 'Intel Mac\|Unsupported Mac architecture'; then
+    fail "real engine, Darwin/arm64: no architecture warning or blocker expected"
 else
-    pass "real engine, Darwin/arm64: no Intel Mac blocker"
+    pass "real engine, Darwin/arm64: no architecture warning or blocker"
 fi
 
 run_wrapper "$REAL" Linux x86_64
-if has "$WRAPPER_OUT" 'Intel Mac'; then
-    fail "real engine, Linux/x86_64 (CI simulation): no Intel Mac blocker expected"
+if has "$WRAPPER_OUT" 'Intel Mac\|Unsupported Mac architecture'; then
+    fail "real engine, Linux/x86_64 (CI simulation): no architecture check expected"
 else
-    pass "real engine, Linux/x86_64 (CI simulation): no Intel Mac blocker"
+    pass "real engine, Linux/x86_64 (CI simulation): no architecture check"
 fi
 
 echo "Result: $PASS passed, $FAIL failed"

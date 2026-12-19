@@ -93,7 +93,8 @@ def start_infrastructure(run, *, dashboard_key, admission=None):
             or any(type(value) is not str or not re.fullmatch('[a-f0-9]{64}', value)
                 for value in admission.values())):
         raise ValueError('native-compose-approved-admission-required')
-    result = run('up', '-d', '--build', *SERVICES, timeout=240)
+    # First-run image builds take over four minutes on an Intel Mac's CPU.
+    result = run('up', '-d', '--build', *SERVICES, timeout=900)
     if result.returncode:
         raise ValueError('native-compose-start-failed')
     deadline = time.monotonic() + 45

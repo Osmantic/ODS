@@ -373,10 +373,11 @@ esac
 
     def test_unsupported_macos_host_stops_before_uninstall(self):
         self.make_installed()
-        self.env['ODS_TEST_ARCH'] = 'x86_64'
+        # Apple Silicon and Intel Macs install; any other architecture stops.
+        self.env['ODS_TEST_ARCH'] = 'i386'
         result, output = self.bootstrap()
         self.assertNotEqual(result.returncode, 0, output)
-        self.assertIn('Apple Silicon (arm64) is required', output)
+        self.assertIn('Apple Silicon (arm64) or an Intel Mac (x86_64) is required', output)
         self.assert_untouched(output)
 
     def test_stopped_container_engine_stops_before_uninstall(self):
