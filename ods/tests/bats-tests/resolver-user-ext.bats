@@ -260,3 +260,34 @@ _refute_output_path() {
     _refute_output_path "data/user-extensions/.backups"
     _assert_output_path "data/user-extensions/realsvc/compose.yaml"
 }
+
+@test "resolver: explicit intel backend stays on Vulkan without profile override" {
+    : > "$FIXTURE_DIR/docker-compose.arc.yml"
+    : > "$FIXTURE_DIR/docker-compose.intel.yml"
+
+    _run_resolver --gpu-backend intel --tier T3
+    assert_success
+    _assert_output_path "docker-compose.intel.yml"
+    _refute_output_path "docker-compose.arc.yml"
+
+    # Simulate .compose-flags regeneration through the same resolver path.
+    printf '%s\n' "$output" > "$FIXTURE_DIR/.compose-flags"
+    _run_resolver --gpu-backend intel --tier T3
+    assert_success
+    printf '%s\n' "$output" > "$FIXTURE_DIR/.compose-flags"
+
+    run grep -F "docker-compose.intel.yml" "$FIXTURE_DIR/.compose-flags"
+    assert_success
+    run grep -F "docker-compose.arc.yml" "$FIXTURE_DIR/.compose-flags"
+    assert_failure
+}
+
+@test "resolver: sycl backend retains the Arc SYCL overlay" {
+    : > "$FIXTURE_DIR/docker-compose.arc.yml"
+    : > "$FIXTURE_DIR/docker-compose.intel.yml"
+
+    _run_resolver --gpu-backend sycl --tier T3
+    assert_success
+    _assert_output_path "docker-compose.arc.yml"
+    _refute_output_path "docker-compose.intel.yml"
+}

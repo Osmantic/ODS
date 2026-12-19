@@ -373,6 +373,28 @@ elif gpu_backend == "nvidia":
             f"NVIDIA backend selected ({gpu_name}, {gpu_vram_mb}MB VRAM).",
             "",
         )
+elif gpu_backend in {"intel", "sycl"}:
+    if gpu_name.strip().lower() in {"none", ""} or gpu_vram_mb <= 0:
+        add_check(
+            "gpu-vram",
+            "warn",
+            "Intel backend selected but no Intel Arc GPU VRAM was detected.",
+            "Check that the xe or i915 driver is loaded and /dev/dri is present, or switch to the CPU path.",
+        )
+    elif tier_rank >= 2 and gpu_vram_mb < 10000:
+        add_check(
+            "gpu-vram",
+            "warn",
+            f"Intel GPU VRAM {gpu_vram_mb}MB is below recommended floor for tier {tier_key}.",
+            "Use tier 1 or an Arc GPU with at least 12GB VRAM for better performance.",
+        )
+    else:
+        add_check(
+            "gpu-vram",
+            "pass",
+            f"Intel backend selected ({gpu_name}, {gpu_vram_mb}MB VRAM).",
+            "",
+        )
 elif gpu_backend == "apple":
     add_check(
         "gpu-backend",

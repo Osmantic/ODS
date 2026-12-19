@@ -108,7 +108,9 @@ if [[ "${ODS_MODE:-local}" != "cloud" && -z "${EXTERNAL_LLM_URL:-}" ]] && ! ods_
             PULL_LIST+=("ghcr.io/ggml-org/llama.cpp:server-vulkan-b9014@sha256:15c30b560d61ead1e08bee837503203a776fd968736118e313240c32157fd973|LLAMA-SERVER — downloading the brain (AMD Vulkan)")
         fi
     elif [[ "$GPU_BACKEND" == "intel" ]]; then
-        PULL_LIST+=("${LLAMA_SERVER_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-intel-b9014@sha256:9c7bbaad3663523a3deb8927d3cfbf58d33f00a7634c69843e9eeeda01568c1b}|LLAMA-SERVER — downloading the brain (Intel)")
+        # docker-compose.intel.yml pins this Vulkan image and, like the AMD
+        # overlays, ignores LLAMA_SERVER_IMAGE.
+        PULL_LIST+=("ghcr.io/ggml-org/llama.cpp:server-vulkan-b9014@sha256:15c30b560d61ead1e08bee837503203a776fd968736118e313240c32157fd973|LLAMA-SERVER — downloading the brain (Intel Vulkan)")
     elif [[ "$GPU_BACKEND" == "sycl" ]]; then
         # The Arc overlay builds ods-llama-sycl:local; there is no remote image to pre-pull.
         :

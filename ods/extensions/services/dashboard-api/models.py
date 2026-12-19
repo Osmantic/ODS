@@ -153,7 +153,7 @@ class IndividualGPU(BaseModel):
 
 class MultiGPUStatus(BaseModel):
     gpu_count: int
-    backend: str  # "nvidia", "amd", "apple"
+    backend: str  # "nvidia", "amd", "apple", "intel" / "sycl"
     gpus: list[IndividualGPU]
     topology: Optional[dict] = None
     assignment: Optional[dict] = None

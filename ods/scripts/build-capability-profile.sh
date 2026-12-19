@@ -119,6 +119,9 @@ elif gpu_type == "jetson" and experimental_jetson:
     # hosts without claiming a runtime path that doesn't exist yet.
     llm_backend = "jetson"
     overlays = ["docker-compose.base.yml", "docker-compose.cpu.yml"]
+elif gpu_type == "intel" and memory_type == "discrete":
+    llm_backend = "intel"
+    overlays = ["docker-compose.base.yml", "docker-compose.intel.yml"]
 elif gpu_type == "apple":
     llm_backend = "apple"
     overlays = ["docker-compose.base.yml", "docker-compose.amd.yml"]
@@ -148,7 +151,7 @@ profile = {
         "family": family,
     },
     "gpu": {
-        "vendor": gpu_type if gpu_type in {"nvidia", "amd", "apple", "none"} else "unknown",
+        "vendor": gpu_type if gpu_type in {"nvidia", "amd", "apple", "intel", "none"} else "unknown",
         "name": gpu_name,
         "memory_type": memory_type if memory_type in {"discrete", "unified", "none"} else "unknown",
         "count": gpu_count,

@@ -644,6 +644,14 @@ if [[ -n "${EXTERNAL_LLM_URL:-}" ]]; then
     return
 fi
 
+# Intel discrete GPUs: the topology probe only understands NVIDIA and AMD.
+# llama.cpp's Vulkan build runs the model on the card named by LLAMA_ARG_DEVICE
+# (LLAMA_ARG_SPLIT_MODE=none by default), so there is nothing to assign here.
+if [[ "${GPU_BACKEND:-}" == "intel" ]]; then
+    log "Intel GPU backend (${GPU_COUNT} card(s)) — skipping topology GPU assignment; llama-server uses LLAMA_ARG_DEVICE."
+    return
+fi
+
 # Single GPU — generate a trivial assignment so the dashboard API can map
 # the GPU UUID to services (without this, /api/gpu/detailed shows empty
 # assigned_services).  Multi-GPU systems fall through to the full TUI below.

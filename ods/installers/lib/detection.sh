@@ -499,34 +499,33 @@ detect_gpu() {
         fi
     fi
 
-    # Try Intel Arc via lspci + sysfs
-    if lspci 2>/dev/null | grep -qi 'VGA.*Intel.*Arc'; then
-        for card_dir in "$_drm_sys"/card*/device; do
-            [[ -d "$card_dir" ]] || continue
-            local vendor device
-            vendor=$(cat "$card_dir/vendor" 2>/dev/null) || continue
-            device=$(cat "$card_dir/device" 2>/dev/null) || continue
-            # Intel vendor ID: 0x8086, Arc device IDs: 0x56a0-0x56c1 (Alchemist), 0x5690-0x569f (DG2)
-            if [[ "$vendor" == "0x8086" ]] && [[ "$device" =~ ^0x(56[a-c][0-9a-f]|569[0-9a-f])$ ]]; then
-                GPU_BACKEND="intel"
-                GPU_MEMORY_TYPE="discrete"
-                GPU_DEVICE_ID="$device"
-                GPU_COUNT=1
-                # Try to get VRAM size from sysfs (lmem_total_bytes on Arc)
-                local vram_bytes
-                vram_bytes=$(cat "$card_dir/lmem_total_bytes" 2>/dev/null) || vram_bytes=0
-                GPU_VRAM=$(( vram_bytes / 1048576 ))  # in MB
-                # Try marketing name from sysfs or lspci
-                if [[ -f "$card_dir/product_name" ]]; then
-                    GPU_NAME=$(cat "$card_dir/product_name" 2>/dev/null) || GPU_NAME="Intel Arc"
-                else
-                    GPU_NAME=$(lspci | grep -i 'VGA.*Intel.*Arc' | sed 's/.*: //' | head -1)
-                    [[ -z "$GPU_NAME" ]] && GPU_NAME="Intel Arc ($GPU_DEVICE_ID)"
-                fi
-                log "GPU: $GPU_NAME (${GPU_VRAM}MB VRAM, Intel Arc)"
-                return 0
-            fi
-        done
+    # Try Intel Arc / Battlemage discrete GPUs via sysfs PCI IDs.
+    # NOTE: keyed on vendor/device, not the lspci marketing string — current pci.ids
+    # renders Battlemage as "Battlemage G31 [Intel Graphics]" with no "Arc" in it, so a
+    # name-based gate misses the card entirely and silently falls through to CPU mode.
+    # GPU_VRAM is the memory the model can use: llama-server runs it on one card
+    # (LLAMA_ARG_DEVICE) unless the owner chose a split (installers/lib/intel-gpu.sh).
+    declare -F intel_gpu_selection >/dev/null 2>&1 \
+        || . "$(dirname "${BASH_SOURCE[0]}")/intel-gpu.sh"
+    local _intel_selection
+    if _intel_selection=$(ODS_DRM_SYS="$_drm_sys" intel_gpu_selection); then
+        local _intel_device _intel_model_vram _intel_total_vram _intel_count _intel_note
+        IFS='|' read -r _intel_device _intel_model_vram _intel_total_vram _intel_count _intel_note <<< "$_intel_selection"
+        GPU_BACKEND="intel"
+        GPU_MEMORY_TYPE="discrete"
+        GPU_COUNT=$_intel_count
+        GPU_VRAM=$_intel_model_vram
+        INTEL_LLAMA_ARG_DEVICE=$_intel_device
+        local _idx _slot _dev _discrete _mb
+        while IFS='|' read -r _idx _slot _dev _discrete _mb; do
+            if [[ "$_discrete" == "1" ]]; then GPU_DEVICE_ID="$_dev"; break; fi
+        done <<< "$(ODS_DRM_SYS="$_drm_sys" intel_gpu_cards)"
+        GPU_NAME=$(lspci 2>/dev/null | grep -i 'VGA.*Intel' | grep -viE 'Lake|UHD|Iris' | sed 's/.*: //' | head -1)
+        [[ -z "$GPU_NAME" ]] && GPU_NAME="Intel Arc ($GPU_DEVICE_ID)"
+        [[ $GPU_COUNT -gt 1 ]] && GPU_NAME="${GPU_NAME} x ${GPU_COUNT}"
+        [[ -n "$_intel_note" ]] && warn "$_intel_note"
+        log "GPU: $GPU_NAME (${GPU_COUNT} card(s), ${_intel_total_vram}MB total; model runs on ${_intel_device} with ${GPU_VRAM}MB, Intel discrete)"
+        return 0
     fi
 
     # Try AMD GPUs (discrete RDNA + APU) via sysfs. An integrated GPU next to

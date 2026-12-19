@@ -1,34 +1,49 @@
-# ODS — Intel Arc GPU Overlay (SYCL backend)
-# Requires: Intel Arc GPU with oneAPI Level Zero runtime on host
+# ODS — Intel Arc GPU Overlay (Vulkan backend)
+#
 # Use with: docker compose -f docker-compose.base.yml -f docker-compose.intel.yml up -d
 #
-# Supported hardware:
-#   ARC tier      — Arc A770 16 GB  (and future Arc B-series ≥12 GB)
-#   ARC_LITE tier — Arc A750 8 GB, A380 6 GB
+# Backend choice: Vulkan, not SYCL.
+#   llama.cpp's Vulkan build drives Arc / Arc Pro through the Mesa ANV driver
+#   shipped in the image and needs only the kernel DRM driver (i915 or xe) on
+#   the host. The SYCL build also needs the oneAPI Level Zero runtime on the
+#   host; without it a SYCL container starts and silently falls back to CPU.
+#   GPU_BACKEND=sycl keeps the separate SYCL overlay (docker-compose.arc.yml).
 #
-# Host prerequisites:
-#   apt install intel-opencl-icd intel-level-zero-gpu level-zero
-#   usermod -aG video,render $USER   (then re-login)
-#   # Verify: clinfo | grep -i "intel arc"
+# Image: the same pinned llama.cpp Vulkan release as docker-compose.amd.yml
+#   (b9014, recorded in config/dependency-lock.json and pre-pulled by
+#   installers/phases/08-images.sh). Like the AMD overlay it ignores
+#   LLAMA_SERVER_IMAGE, which a model profile can set to another backend's
+#   image. Validated on 2x Arc Pro B70 (Battlemage G31, xe driver).
+#
+# Supported hardware:
+#   Battlemage — Arc B580/B570, Arc Pro B50/B60/B65/B70  (xe driver)
+#   Alchemist  — Arc A770/A750/A380/A310                 (i915, or xe on newer kernels)
+#
+# Host prerequisites: the i915 or xe kernel driver, and the user in the video
+# and render groups (usermod -aG video,render $USER, then re-login).
+# RENDER_GID must match the host's `render` group (getent group render).
 
 services:
   llama-server:
-    image: ${LLAMA_SERVER_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-intel-b9014@sha256:9c7bbaad3663523a3deb8927d3cfbf58d33f00a7634c69843e9eeeda01568c1b}
+    image: ghcr.io/ggml-org/llama.cpp:server-vulkan-b9014@sha256:15c30b560d61ead1e08bee837503203a776fd968736118e313240c32157fd973
     devices:
       - /dev/dri:/dev/dri
     group_add:
       - "${VIDEO_GID:-44}"
       - "${RENDER_GID:-992}"
     environment:
-      # Level Zero selects the Intel Arc GPU.
-      # SYCL_CACHE_PERSISTENT is deliberately not set: with the oneAPI 2025.3
-      # runtime in the b9014 image it crashes llama-server (ggml-org/llama.cpp
-      # #21474, #22095; intel/llvm#22853). ONEAPI_DEVICE_SELECTOR can be set in
-      # .env; use level_zero:0 on hosts with more than one Intel GPU
-      # (ggml-org/llama.cpp#21747).
-      - ONEAPI_DEVICE_SELECTOR=${ONEAPI_DEVICE_SELECTOR:-level_zero:gpu}
-      # Enable Intel GPU System Management Interface for telemetry
-      - ZES_ENABLE_SYSMAN=1
+      # The Vulkan device that runs the model. The installer writes the first
+      # discrete Intel card here (installers/lib/detection.sh), skipping an
+      # iGPU that enumerates before it, and keeps a value the owner set.
+      # Confirm with `llama-server --list-devices` inside the container after
+      # adding or moving a card. An empty value is a startup error, so the
+      # fallback names a device.
+      - LLAMA_ARG_DEVICE=${LLAMA_ARG_DEVICE:-Vulkan0}
+      # One card runs the whole model unless the owner chooses a split; the
+      # installer sizes the tier from that one card's memory in this case.
+      - LLAMA_ARG_SPLIT_MODE=${LLAMA_ARG_SPLIT_MODE:-none}
+    # Do not pass GGML_VK_VISIBLE_DEVICES through empty: ggml treats a set but
+    # empty value as zero devices and silently runs the model on the CPU.
     command:
       - --model
       - /models/${GGUF_FILE:-Qwen3.5-9B-Q4_K_M.gguf}
@@ -64,8 +79,7 @@ services:
 
   dashboard-api:
     environment:
-      # Hard-code sycl backend so the dashboard uses Intel sysfs GPU detection
-      # regardless of .env state.
+      # dashboard-api reads Intel GPUs from sysfs for GPU_BACKEND intel or sycl.
       - GPU_BACKEND=sycl
     volumes:
       - /sys/class/drm:/sys/class/drm:ro
