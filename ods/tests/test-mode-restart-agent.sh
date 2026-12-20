@@ -14,7 +14,8 @@ fail() { printf '[FAIL] %s\n' "$*" >&2; exit 1; }
 for platform in linux macos; do
     for scenario in local-hybrid cloud-local unknown-local quoted-port single-quoted-port matching service-only stack-failed agent-failed read-failed configured-unknown old-agent stale-agent config-changed stack-mode-changed; do
         install="$FIXTURE/$platform-$scenario"
-        mkdir -p "$install/bin"
+        mkdir -p "$install/bin" "$install/lib"
+        cp "$ROOT_DIR/lib/litellm-switchboard-refresh.sh" "$install/lib/"
         touch "$install/bin/ods-host-agent.py" "$install/ods-cli"
         initial=local; target=local
         case "$scenario" in

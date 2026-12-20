@@ -16,7 +16,8 @@ install_dir="$FIXTURE/install"
 mkdir -p "$install_dir/lib" "$install_dir/extensions/services" "$install_dir/scripts" "$FIXTURE/bin"
 cp "$ROOT_DIR/ods-cli" "$install_dir/ods-cli"
 cp "$ROOT_DIR/scripts/mode-switch.sh" "$install_dir/scripts/mode-switch.sh"
-for library in safe-env.sh service-registry.sh python-cmd.sh preflight-llm-route.sh; do
+cp "$ROOT_DIR/scripts/render-runtime-configs.py" "$install_dir/scripts/render-runtime-configs.py"
+for library in safe-env.sh service-registry.sh python-cmd.sh preflight-llm-route.sh litellm-switchboard-refresh.sh; do
     cp "$ROOT_DIR/lib/$library" "$install_dir/lib/"
 done
 for compose in docker-compose.base.yml docker-compose.nvidia.yml docker-compose.vllm.yml; do

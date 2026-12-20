@@ -45,8 +45,10 @@ trap 'rm -rf "$WORKDIR"' EXIT
 new_root() {
     local root
     root="$(mktemp -d "$WORKDIR/root.XXXXXX")"
-    mkdir -p "$root/scripts"
+    mkdir -p "$root/scripts" "$root/lib"
     cp "$MODE_SWITCH" "$root/scripts/"
+    cp "$ROOT_DIR/lib/litellm-switchboard-refresh.sh" "$root/lib/"
+    cp "$ROOT_DIR/scripts/render-runtime-configs.py" "$root/scripts/"
     printf '%s' "$root"
 }
 
@@ -187,6 +189,13 @@ if grep -E -q '\$\{[a-zA-Z_0-9]+,,|\$\{[a-zA-Z_0-9]+\^\^' "$MODE_SWITCH"; then
     fail "Bash 3.2 compat: mode-switch.sh contains non-portable Bash 4 case expansion" "found: $(grep -nE '\$\{[a-zA-Z_0-9]+,,|\$\{[a-zA-Z_0-9]+\^\^' "$MODE_SWITCH")"
 else
     pass "Bash 3.2 compat: no non-portable case expansion syntax in mode-switch.sh"
+fi
+
+SWITCHBOARD_REFRESH="$ROOT_DIR/lib/litellm-switchboard-refresh.sh"
+if grep -E -q '\$\{[a-zA-Z_0-9]+,,|\$\{[a-zA-Z_0-9]+\^\^' "$SWITCHBOARD_REFRESH"; then
+    fail "Bash 3.2 compat: litellm-switchboard-refresh.sh contains non-portable Bash 4 case expansion" "found: $(grep -nE '\$\{[a-zA-Z_0-9]+,,|\$\{[a-zA-Z_0-9]+\^\^' "$SWITCHBOARD_REFRESH")"
+else
+    pass "Bash 3.2 compat: no non-portable case expansion syntax in litellm-switchboard-refresh.sh"
 fi
 
 # When /bin/bash exists (macOS Bash 3.2 or Linux), verify direct execution under /bin/bash

@@ -4282,6 +4282,16 @@ cmd_mode() {
         exit 1
     fi
 
+    # Re-render the LiteLLM switchboard for the new mode before recording it,
+    # so hybrid's cloud fallback never outlives a switch to local. A failed
+    # render leaves the previous mode untouched.
+    . "$INSTALL_DIR/lib/litellm-switchboard-refresh.sh"
+    if ! ods_refresh_litellm_switchboard "$INSTALL_DIR" "$INSTALL_DIR/.env" "$mode"; then
+        echo -e "${RED}✗${NC} Could not update the LiteLLM model map for $mode mode. Nothing was changed." >&2
+        echo "  Need help? Ask on the ODS Discord: https://discord.gg/4ntNp9MAwC" >&2
+        exit 1
+    fi
+
     # Update .env
     _env_set "ODS_MODE" "$mode"
 
