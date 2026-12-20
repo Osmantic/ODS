@@ -140,7 +140,7 @@ cd ~/src/ODS/ods
 
 Clone outside `~/ods`. macOS disks are case-insensitive, so a clone at `~/ODS` would be the same folder as the default install directory.
 
-Manage the installation with `./ods-macos.sh status`. See the [macOS Quickstart](ods/docs/MACOS-QUICKSTART.md) for details.
+From the install directory (`~/ods` by default), run `./ods-macos.sh status`. The script is installed there, not in the source checkout. See [Managing your stack](ods/docs/MACOS-QUICKSTART.md#managing-your-stack) for details.
 
 </details>
 
