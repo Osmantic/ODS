@@ -281,6 +281,19 @@ if ram_gb >= min_ram:
         f"RAM {ram_gb}GB meets tier {tier_key} recommendation ({min_ram}GB).",
         "",
     )
+elif platform_id == "wsl":
+    # WSL sees its own memory limit, half of Windows' memory by default, so a
+    # 16 GB PC reports about 7 GB here. Adding RAM is the wrong advice (#8550).
+    add_check(
+        "memory",
+        "warn",
+        f"RAM {ram_gb}GB is below tier {tier_key} recommendation ({min_ram}GB). "
+        "This is WSL's share of the PC's memory (half of it by default), not the PC's total.",
+        "Choose Core Only when the installer asks which services to install, or give WSL more memory: "
+        "under [wsl2] in %UserProfile%\\.wslconfig set memory= (leave Windows at least 4GB), "
+        "run wsl --shutdown, then install again. "
+        "See docs/WINDOWS-TROUBLESHOOTING-GUIDE.md (Out of memory).",
+    )
 else:
     add_check(
         "memory",
