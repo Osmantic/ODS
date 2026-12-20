@@ -104,19 +104,14 @@ fi
 # ============================================
 header "2/7" "Low-RAM Scenarios"
 
-# Check COMPATIBILITY-MATRIX.md claims
+# COMPATIBILITY-MATRIX.md states no universal RAM minimum; it sends readers
+# to the catalog selector, which decides what fits.
 COMPAT_MATRIX="$PROJECT_DIR/docs/COMPATIBILITY-MATRIX.md"
 if [[ -f "$COMPAT_MATRIX" ]]; then
-    if grep -q "8 GB" "$COMPAT_MATRIX"; then
-        pass "Documentation mentions 8GB minimum RAM"
+    if grep -qF "(../scripts/select-model.py)" "$COMPAT_MATRIX" && [[ -f "$PROJECT_DIR/scripts/select-model.py" ]]; then
+        pass "Documentation points RAM fit to the model selector"
     else
-        fail "Documentation should mention 8GB minimum RAM"
-    fi
-
-    if grep -q "16 GB" "$COMPAT_MATRIX"; then
-        pass "Documentation mentions 16GB recommended RAM"
-    else
-        fail "Documentation should mention 16GB recommended RAM"
+        fail "Documentation should point RAM fit to scripts/select-model.py"
     fi
 else
     skip "COMPATIBILITY-MATRIX.md not found"
@@ -214,16 +209,10 @@ fi
 header "6/7" "Disk Space Validation"
 
 if [[ -f "$COMPAT_MATRIX" ]]; then
-    if grep -q "30 GB" "$COMPAT_MATRIX"; then
-        pass "Documentation mentions 30GB minimum disk space"
+    if grep -qF "(../installers/phases/04-requirements.sh)" "$COMPAT_MATRIX"; then
+        pass "Documentation points disk checks to the requirements phase"
     else
-        fail "Documentation should mention 30GB minimum disk"
-    fi
-
-    if grep -q "50 GB" "$COMPAT_MATRIX"; then
-        pass "Documentation mentions 50GB recommended disk space"
-    else
-        fail "Documentation should mention 50GB recommended disk"
+        fail "Documentation should point disk checks to installers/phases/04-requirements.sh"
     fi
 fi
 

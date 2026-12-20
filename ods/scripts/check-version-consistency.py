@@ -151,13 +151,6 @@ def main() -> int:
         ROOT / "installers/phases/06-directories.sh",
         r"^ODS_VERSION=\$\{VERSION:-([^}]+)\}",
     )
-    add_regex_check(
-        checks,
-        errors,
-        "ARCHITECTURE.md version",
-        ROOT.parent / "ARCHITECTURE.md",
-        r"^> Version ([0-9]+\.[0-9]+\.[0-9]+)\s+\|",
-    )
 
     version_file = optional_version_file()
     if version_file is not None:

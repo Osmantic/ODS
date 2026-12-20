@@ -31,8 +31,8 @@ grep -q "macOS (Apple Silicon).*Supported\|macOS (Apple Silicon).*Tier B" "$MATR
 grep -q "install\.ps1" "$MATRIX" || fail "support matrix missing Windows installer reference"
 
 # Truth table consistency
-grep -q "Windows (Docker Desktop + WSL2).*Tier B" "$TRUTH" || fail "truth table missing Windows Tier B"
-grep -q "macOS Apple Silicon.*Tier B" "$TRUTH" || fail "truth table missing macOS Tier B"
-grep -q "Not safe to claim now" "$TRUTH" || fail "truth table missing launch guardrails section"
+grep -q "^| Windows through Ubuntu/WSL2 + Docker Desktop |" "$TRUTH" || fail "truth table missing Windows evidence row"
+grep -q "^| macOS Apple Silicon |" "$TRUTH" || fail "truth table missing macOS evidence row"
+grep -q "^## Release language guardrails" "$TRUTH" || fail "truth table missing release language guardrails section"
 
 pass "release claim gates"

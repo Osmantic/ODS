@@ -68,7 +68,7 @@ else
     pass "Windows quickstart no longer passes the removed --no-openclaw flag"
 fi
 check '[switch]$OpenClaw' "$ROOT_INSTALLER" "root wrapper still accepts the ignored -OpenClaw switch"
-check '.\ods\installers\windows\install-windows.ps1' "$WINDOWS_WALKTHROUGH" "Legacy walkthrough invokes native implementation explicitly"
+check 'the top-level `install.ps1`, not the legacy `installers/windows/install-windows.ps1`' "$WINDOWS_WALKTHROUGH" "Walkthrough names the top-level installer, not the legacy native one"
 
 echo ""
 echo "Result: $PASS passed, $FAIL failed"
