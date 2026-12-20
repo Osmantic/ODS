@@ -541,6 +541,16 @@ jobs:
         shell: powershell
         run: ./tests/test-windows-network-signin.ps1
 
+      - name: Windows update skips locally built images (PowerShell 7)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./tests/test-windows-update-ignore-buildable.ps1
+
+      - name: Windows update skips locally built images (Windows PowerShell)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: powershell
+        run: ./tests/test-windows-update-ignore-buildable.ps1
+
       - name: Windows STT trigger native timeout contract (Windows PowerShell)
         if: runner.os == 'Windows'
         shell: powershell

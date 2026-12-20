@@ -2581,7 +2581,11 @@ function Invoke-Update {
 
         $flags = Get-ComposeFlags
         Write-AI "Pulling latest images..."
-        $pullExit = Invoke-ODSDockerCompose -InstallDir $InstallDir -ComposeFlags $flags -ComposeArgs @("pull")
+        # Services built on this machine (remote-provider-egress and
+        # remote-provider-ssh-tunnel in the base stack, some extensions) have no
+        # registry image to pull, and Compose exits 1 trying. Skip them, as
+        # ods-macos.sh update does; Linux pulls only external images.
+        $pullExit = Invoke-ODSDockerCompose -InstallDir $InstallDir -ComposeFlags $flags -ComposeArgs @("pull", "--ignore-buildable")
         if ($pullExit -ne 0) {
             Write-AIError "docker compose pull failed (exit code: $pullExit)"
             Write-ODSComposeDiagnostics -InstallDir $InstallDir -ComposeFlags $flags -Phase "ods.ps1 update (pull)"
