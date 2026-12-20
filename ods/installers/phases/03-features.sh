@@ -165,6 +165,37 @@ else
 fi
 export PIXEL_AGENT_MODE ENABLE_PIXEL_RUNTIME ENABLE_PIXEL
 
+if [[ "$ENABLE_PIXEL_RUNTIME" == true ]]; then
+    _phase03_pixel_owner="${PIXEL_SERVICE_USER:-${INSTALL_USER:-${SUDO_USER:-${USER:-$(id -un 2>/dev/null || true)}}}}"
+    if [[ -n "$_phase03_pixel_owner" ]]; then
+        _phase03_owner_ok=false
+        if declare -F ods_pixel_valid_owner_username >/dev/null 2>&1; then
+            ods_pixel_valid_owner_username "$_phase03_pixel_owner" && _phase03_owner_ok=true
+        elif (
+            LC_ALL=C
+            _phase03_owner_re='^[a-z_][a-z0-9_-]{0,31}$'
+            [[ "$_phase03_pixel_owner" != root && "$_phase03_pixel_owner" =~ $_phase03_owner_re ]]
+        ); then
+            _phase03_owner_ok=true
+        fi
+        if [[ "$_phase03_owner_ok" != true ]]; then
+            if declare -F ai_bad >/dev/null 2>&1; then
+                ai_bad "Pixel cannot run under username '${_phase03_pixel_owner}'."
+            else
+                printf '%s\n' "ERROR: Pixel cannot run under username '${_phase03_pixel_owner}'." >&2
+            fi
+            if declare -F ai >/dev/null 2>&1; then
+                ai "Pixel requires a non-root POSIX username matching ^[a-z_][a-z0-9_-]{0,31}\$ (lowercase letters a-z, digits 0-9, _ or -, starting with a-z or _, max 32 chars; no uppercase letters, dots, or spaces)."
+                ai "Switch to a lowercase Linux/WSL user (on WSL: set [user] default=<name> in /etc/wsl.conf), or re-run with --no-pixel."
+            fi
+            unset _phase03_pixel_owner _phase03_owner_ok _phase03_owner_re
+            return 1 2>/dev/null || exit 1
+        fi
+        unset _phase03_owner_ok _phase03_owner_re
+    fi
+    unset _phase03_pixel_owner
+fi
+
 # Fresh ordinary installs use Portal as chat when Pixel is qualified. Delay
 # this choice until Pixel resolution so unsupported hosts keep WebUI, and
 # retain WebUI for features that still rely on its voice, RAG, or LAN proxy.

@@ -90,12 +90,31 @@ _ods_pixel_existing_gateway_port_matches() {
     [[ "$existing" == "$requested" ]] || return 2
 }
 
+ODS_PIXEL_OWNER_USERNAME_REGEX='^[a-z_][a-z0-9_-]{0,31}$'
+
+ods_pixel_valid_owner_username() {
+    local owner="${1:-}"
+    (
+        LC_ALL=C
+        [[ -n "$owner" && "$owner" != root && "$owner" =~ $ODS_PIXEL_OWNER_USERNAME_REGEX ]]
+    )
+}
+
 ods_pixel_install_owner() {
     local owner="${INSTALL_USER:-${SUDO_USER:-${USER:-}}}"
-    [[ -n "$owner" && "$owner" != root && "$owner" =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,63}$ ]] || {
+    if [[ -z "$owner" || "$owner" == root ]]; then
         printf '%s\n' 'error: Pixel requires a non-root ODS install owner' >&2
         return 1
-    }
+    fi
+    if ! (
+        LC_ALL=C
+        _pixel_owner_re='^[a-z_][a-z0-9_-]{0,31}$'
+        [[ "$owner" =~ $_pixel_owner_re ]]
+    ); then
+        printf '%s\n' \
+            "error: Pixel install owner username '${owner}' is not valid (must match ^[a-z_][a-z0-9_-]{0,31}\$: lowercase letters a-z, digits 0-9, _ or -, starting with a-z or _, max 32 chars; no uppercase letters, dots, or spaces)." >&2
+        return 1
+    fi
     id "$owner" >/dev/null 2>&1 || return 1
     printf '%s\n' "$owner"
 }
