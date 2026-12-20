@@ -110,12 +110,11 @@ Do not run the PowerShell block in Bash.
 Open the printed dashboard URL, normally **http://localhost:3001**, check availability and send a message. **http://localhost:3000** is separate Open WebUI. Inside Ubuntu:
 
 ```bash
-cd ~/ods
-./ods status
+ods status
 sudo systemctl status openclaw-gateway.service pixel-ingress.service --no-pager
 ```
 
-For failures, inspect the installer log and `sudo journalctl -u openclaw-gateway.service -u pixel-ingress.service -n 80 --no-pager`. If systemd is missing, enable `systemd=true` under `[boot]` in `/etc/wsl.conf`, preserving other settings, then run `wsl --terminate Ubuntu-24.04` in PowerShell and reopen Ubuntu.
+For failures, inspect the installer log and `sudo journalctl -u openclaw-gateway.service -u pixel-ingress.service -n 80 --no-pager`. If systemd is missing, enable `systemd=true` under `[boot]` in `/etc/wsl.conf`, preserving other settings, then use `wsl -l -v` in PowerShell to find the installed distribution name and run `wsl --terminate <name>` (replacing `<name>` with that distribution name). Reopen the same Ubuntu distribution.
 
 ## After sign-in and intentional stops
 
