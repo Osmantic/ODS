@@ -164,13 +164,77 @@ function Get-ODSPortalDockerDesktop {
     return [pscustomobject]@{ Installed = $false; Exe = ''; Cli = '' }
 }
 
-function Invoke-ODSPortalDockerCli([string]$Cli, [string[]]$Arguments) {
-    $previousPreference = $ErrorActionPreference
+# Docker can accept a connection and then never answer, for example Docker
+# Desktop stuck on "Starting the Docker Engine" (#8493). Each readiness probe
+# has a time limit, so the waits below reach their deadline and say what to
+# do. Same setting and default as the legacy Windows installer's probe.
+function Get-ODSPortalDockerProbeSeconds {
+    $parsed = 0
+    if ([int]::TryParse([string]$env:ODS_DOCKER_PROBE_TIMEOUT_SECONDS, [ref]$parsed) -and $parsed -gt 0) { return $parsed }
+    return 20
+}
+
+function Stop-ODSPortalProcessTree([Diagnostics.Process]$Process) {
+    # wsl.exe or a .cmd shim leaves its children running when only the parent
+    # is killed. Windows PowerShell 5.1 (.NET Framework) has no Kill(bool).
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        try { $Process.Kill($true) } catch [InvalidOperationException] {
+            # The probe exited between the time limit and Kill(): nothing to stop.
+        }
+    } else {
+        # A direct process start keeps taskkill's stderr out of the pipeline,
+        # where Windows PowerShell 5.1 turns it into a stopping error.
+        $info = [Diagnostics.ProcessStartInfo]::new('taskkill.exe', "/PID $($Process.Id) /T /F")
+        $info.UseShellExecute = $false
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $info.CreateNoWindow = $true
+        $killer = [Diagnostics.Process]::Start($info)
+        $killer.WaitForExit()
+        $killer.Dispose()
+    }
+    $null = $Process.WaitForExit(5000)
+}
+
+function Invoke-ODSPortalBoundedProcess([string]$FilePath, [string[]]$Arguments, [int]$TimeoutSeconds) {
+    # Code 124 (as timeout(1) uses) means the process did not finish in time
+    # and was stopped.
+    $info = [Diagnostics.ProcessStartInfo]::new($FilePath)
+    $info.Arguments = ($Arguments | ForEach-Object { ConvertTo-ODSPortalProcessArgument $_ }) -join ' '
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.CreateNoWindow = $true
+    $process = [Diagnostics.Process]::Start($info)
     try {
-        $ErrorActionPreference = 'Continue'
-        $output = & $Cli @Arguments 2>&1
-        return [pscustomobject]@{ Code = $LASTEXITCODE; Output = (($output | Out-String).Trim()) }
-    } finally { $ErrorActionPreference = $previousPreference }
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+            Stop-ODSPortalProcessTree $process
+            $command = (@([IO.Path]::GetFileName($FilePath)) + $Arguments) -join ' '
+            return [pscustomobject]@{ Code = 124; TimedOut = $true; Output = ''; Error = "$command did not answer within $TimeoutSeconds seconds." }
+        }
+        $process.WaitForExit()
+        return [pscustomobject]@{
+            Code = $process.ExitCode
+            TimedOut = $false
+            Output = ($stdout.Result -replace "`0", '').Trim()
+            Error = ($stderr.Result -replace "`0", '').Trim()
+        }
+    } finally { $process.Dispose() }
+}
+
+function Invoke-ODSPortalDockerCli([string]$Cli, [string[]]$Arguments) {
+    $result = Invoke-ODSPortalBoundedProcess $Cli $Arguments (Get-ODSPortalDockerProbeSeconds)
+    return [pscustomobject]@{ Code = $result.Code; Output = (@($result.Output, $result.Error) | Where-Object { $_ }) -join "`n" }
+}
+
+function Invoke-ODSPortalWslProbe([string[]]$Arguments) {
+    # A docker command inside the distro, bounded like the Windows-side probe.
+    # Same result shape as Invoke-ODSPortalWsl, which stays unbounded for WSL's
+    # own commands and long-running work.
+    $wsl = (Get-Command wsl.exe -CommandType Application | Select-Object -First 1).Source
+    return Invoke-ODSPortalBoundedProcess $wsl $Arguments (Get-ODSPortalDockerProbeSeconds)
 }
 
 function Test-ODSPortalDockerEngine($Desktop) {
@@ -233,7 +297,7 @@ function Wait-ODSPortalDistroDocker([string]$Distro, [int]$Seconds) {
     # once Docker Desktop has attached its WSL integration.
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     while ($true) {
-        if ((Invoke-ODSPortalWsl -Arguments @('--distribution', $Distro, '--exec', 'docker', 'info')).Code -eq 0) { return $true }
+        if ((Invoke-ODSPortalWslProbe -Arguments @('--distribution', $Distro, '--exec', 'docker', 'info')).Code -eq 0) { return $true }
         if ([DateTime]::UtcNow -ge $deadline) { return $false }
         Start-Sleep -Seconds 5
     }
