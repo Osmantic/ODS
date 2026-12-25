@@ -260,6 +260,19 @@ try {
     Reset-Scenario
     Check ((Invoke-ODSPortalSetup @{DryRun=$true} 'unused') -eq 0) 'dry run succeeds'
     Check ($script:calls.Count -eq 0) 'dry run performs no native calls'
+    # A relative -ExternalLlmKeyFile belongs to the directory the command was run in, while the
+    # resume script written for a restart runs from the installer folder.
+    Reset-Scenario
+    $callerDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+    $relativeKey = @{DryRun=$true; ExternalLlmUrl='https://api.example.test'; ExternalLlmModel='demo'; ExternalLlmKeyFile=(Join-Path '.' 'sample.txt')}
+    Check ((Invoke-ODSPortalSetup $relativeKey 'unused') -eq 0) 'dry run with a relative key file succeeds'
+    Check ($relativeKey['ExternalLlmKeyFile'] -ceq (Join-Path $callerDirectory 'sample.txt')) 'a relative key file is resolved before a restart changes the directory'
+    foreach ($kept in @('C:\Owner\sample.txt', '\\server\share\sample.txt')) {
+        Reset-Scenario
+        $absoluteKey = @{DryRun=$true; ExternalLlmUrl='https://api.example.test'; ExternalLlmModel='demo'; ExternalLlmKeyFile=$kept}
+        $null = Invoke-ODSPortalSetup $absoluteKey 'unused'
+        Check ($absoluteKey['ExternalLlmKeyFile'] -ceq $kept) "an absolute key file path is kept ($kept)"
+    }
     Reset-Scenario
     $options = @{All=$true; NoLangfuse=$true; Tier='2'; InstallDir='/home/user/ODS data'; SummaryJsonPath='/home/user/result.json'; StateRoot='C:\ODS private\state'}
     Check ((Invoke-ODSPortalSetup $options 'unused') -eq 0) 'ready host delegates successfully'
