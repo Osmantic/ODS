@@ -158,6 +158,14 @@ function Invoke-ODSPortalLinuxInstaller([string]$InstallerRoot, [string]$Distro,
 # the Extensions Library.
 $script:ODSPortalNewInstallationArguments = @('--no-hermes')
 
+function Resolve-ODSPortalWindowsFilePath([string]$Path, [string]$BaseDirectory) {
+    # A relative path belongs to the directory the command was run in. The resume script written
+    # for a restart runs from the installer folder, so the path is resolved before it is stored.
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $Path }
+    if ([IO.Path]::IsPathRooted($Path) -or $Path -match '^(?:[A-Za-z]:[\\/]|\\\\)') { return $Path }
+    return [IO.Path]::GetFullPath((Join-Path $BaseDirectory $Path))
+}
+
 function Read-ODSPortalExternalLlmKey([string]$Path) {
     # One printable line, as the Linux installer requires of a key file.
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "-ExternalLlmKeyFile was not found: $Path" }
@@ -444,6 +452,11 @@ function Get-ODSPortalInitProcess([string]$Distro) {
 }
 
 function Invoke-ODSPortalSetup([System.Collections.IDictionary]$Options, [string]$InstallerRoot) {
+    # The key file is read on Windows after a restart may have resumed setup from the installer
+    # folder, so a path relative to the owner's directory is resolved while that directory is current.
+    if ($Options['ExternalLlmKeyFile']) {
+        $Options['ExternalLlmKeyFile'] = Resolve-ODSPortalWindowsFilePath ([string]$Options['ExternalLlmKeyFile']) (Get-Location -PSProvider FileSystem).ProviderPath
+    }
     $linuxArgs = @(Get-ODSPortalLinuxArguments $Options)
     Assert-ODSPortalStateRoot ([string]$Options['StateRoot'])
     $distro = if ($Options['Distro']) { [string]$Options['Distro'] } else { 'Ubuntu-24.04' }
