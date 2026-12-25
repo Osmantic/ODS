@@ -126,7 +126,8 @@ function Invoke-ODSPortalLinuxInstaller([string]$InstallerRoot, [string]$Distro,
                 if ($entry -and @($ForwardEnvironment.Keys | Where-Object { [string]$_ -ieq $entryName }).Count -eq 0) { $forwarded.Add($entry) }
             }
             foreach ($name in $ForwardEnvironment.Keys) {
-                if ([string]$name -notmatch '^[A-Z][A-Z0-9_]{0,63}$') { throw 'Invalid forwarded environment variable name.' }
+                # Case-sensitive: a culture-aware match folds I to i-dotless in Turkish regional settings.
+                if ([string]$name -cnotmatch '^[A-Z][A-Z0-9_]{0,63}$') { throw 'Invalid forwarded environment variable name.' }
                 [Environment]::SetEnvironmentVariable([string]$name, [string]$ForwardEnvironment[$name], 'Process')
                 $forwarded.Add([string]$name + '/u')
             }

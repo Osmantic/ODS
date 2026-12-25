@@ -37,7 +37,9 @@ function New-ODSPortalResumeScript([string]$EntryScript, [System.Collections.IDi
     # Re-invokes the same entry point with the same validated options.
     $arguments = @()
     foreach ($key in @($Options.Keys | Sort-Object)) {
-        if ($key -notmatch '^[A-Za-z]+$' -or $key -eq 'DryRun') { continue }
+        # Case-sensitive: a culture-aware match folds I to i-dotless in Turkish regional
+        # settings, which dropped -InstallDir and -NonInteractive from the resume script.
+        if ($key -cnotmatch '^[A-Za-z]+$' -or $key -eq 'DryRun') { continue }
         $value = $Options[$key]
         if ($value -is [System.Management.Automation.SwitchParameter] -or $value -is [bool]) {
             if ([bool]$value) { $arguments += "-$key" }

@@ -55,6 +55,16 @@ Check ($text -notmatch 'DryRun' -and $text -notmatch '-Rag' -and $text -notmatch
 $installDir = $call.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value -like '/home/*' }
 Check ($installDir.Value -eq "/home/o'brien/ods `$(x)" -and $installDir.StringConstantType -eq 'SingleQuoted') 'resume values are single-quoted literals'
 
+# Regional settings must not decide which options survive a restart. Windows PowerShell matches
+# case-insensitively with the current culture, where Turkish folds I to i-dotless, so [A-Za-z] did
+# not match the I of -InstallDir or -NonInteractive and the resume script lost them.
+$previousCulture = [Globalization.CultureInfo]::CurrentCulture
+try {
+    [Globalization.CultureInfo]::CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('tr-TR')
+    $turkish = New-ODSPortalResumeScript 'C:\ODS\install.ps1' ([ordered]@{ Distro='Ubuntu-24.04'; InstallDir='/home/maria/ods'; NonInteractive=[switch]$true })
+} finally { [Globalization.CultureInfo]::CurrentCulture = $previousCulture }
+Check ($turkish -match "-InstallDir '/home/maria/ods'" -and $turkish -match '-NonInteractive' -and $turkish -match "-Distro 'Ubuntu-24.04'") 'Turkish regional settings keep every option in the resume script'
+
 # Capacity gate: disk first, then virtualization only when WSL is not ready.
 function Get-ODSPortalFreeSystemGB { return $script:free }
 function Test-ODSPortalVirtualization { $script:virtChecked = $true; return $script:virt }
