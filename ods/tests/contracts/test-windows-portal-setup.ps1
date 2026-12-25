@@ -75,6 +75,16 @@ exit 0
         Check (-not ([string]$seen.command).Contains($fixtureKey) -and -not ((@($seen.a) -join ' ').Contains($fixtureKey)) -and
             (@($seen.a) -join ' ') -ceq '--pixel --native-llm-api-key-env ODS_NATIVE_LLM_API_KEY') 'the key is never on any command line; only its variable name is passed'
         Check ($env:WSLENV -ceq 'PSModulePath/w:ODS_NATIVE_LLM_API_KEY/w:USERPROFILE/p' -and -not (Test-Path Env:ODS_NATIVE_LLM_API_KEY)) 'the setup process environment is restored after the delegate starts'
+        # Regional settings must not decide which names may be forwarded. Windows PowerShell
+        # matches case-insensitively with the current culture, where Turkish folds I to i-dotless,
+        # so [A-Z] did not match the I of ODS_NATIVE_LLM_API_KEY.
+        $previousCulture = [Globalization.CultureInfo]::CurrentCulture
+        try {
+            [Globalization.CultureInfo]::CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('tr-TR')
+            $returned = Invoke-ODSPortalLinuxInstaller $delegateRoot 'Ubuntu-24.04' @('--pixel') '/home/user/ods' $false '' '' @() @{ ODS_NATIVE_LLM_API_KEY = $fixtureKey }
+        } finally { [Globalization.CultureInfo]::CurrentCulture = $previousCulture }
+        $seen = Get-Content -LiteralPath $envRecord -Raw | ConvertFrom-Json
+        Check ($returned -eq 0 -and $seen.key -ceq $fixtureKey) 'Turkish regional settings still forward the key variable'
     } finally {
         $env:WSLENV = $previousWslEnv
         if ($null -eq $previousKey) { Remove-Item Env:ODS_NATIVE_LLM_API_KEY -ErrorAction SilentlyContinue } else { $env:ODS_NATIVE_LLM_API_KEY = $previousKey }
