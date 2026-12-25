@@ -64,6 +64,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     network-problem message.
 
 ### Fixed
+- Windows: setup no longer replaces a desktop shortcut of your own that is
+  named `ODS Portal` when it falls back to a web link. It leaves that shortcut
+  as it is and shows the Portal address; only a link to Portal from an earlier
+  install is updated.
 - On Windows, a model download no longer trusts the free space that WSL's
   virtual disk reports. That disk grows into the Windows drive that stores it,
   up to about 1 TB, so the Hugging Face file picker offered 836 GiB while

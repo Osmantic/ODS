@@ -54,6 +54,17 @@ try {
         ((Get-Content -LiteralPath $webLink) -join '|') -ceq "[InternetShortcut]|URL=$portal" -and
         @(Get-ChildItem -LiteralPath $programs -Force).Count -eq 0) 'without Edge setup keeps the desktop web link to Portal'
     Check (($script:output -join "`n") -match "Created the desktop shortcut 'ODS Portal'\.") 'the web link is announced as before'
+    # The name may already belong to a shortcut of the owner's own.
+    Reset-Folders
+    $ownerLink = "[InternetShortcut]`r`nURL=https://example.com/owner`r`n"
+    [IO.File]::WriteAllText($webLink, $ownerLink)
+    $made = @(Publish-ODSPortalShortcut -PortalUrl $portal -DesktopFolder $desktop -ProgramsFolder $programs)
+    Check ($made.Count -eq 0 -and [IO.File]::ReadAllText($webLink) -ceq $ownerLink) "setup leaves the owner's own 'ODS Portal' shortcut as it is and does not claim it"
+    Check (($script:output -join "`n") -match "WARNING: The desktop shortcut 'ODS Portal' was not created: .*already has that name.* open it at http://localhost:3001/pixel") 'a taken shortcut name warns with the Portal address'
+    Reset-Folders
+    [IO.File]::WriteAllText($webLink, "[InternetShortcut]`r`nURL=http://localhost:3000/pixel`r`n")
+    $made = @(Publish-ODSPortalShortcut -PortalUrl $portal -DesktopFolder $desktop -ProgramsFolder $programs)
+    Check ($made.Count -eq 1 -and (Get-ODSInternetShortcutUrl $webLink) -ceq $portal) 'the web link of an earlier install is updated to the new Portal address'
     Reset-Folders
     Check (@(Publish-ODSPortalShortcut -PortalUrl $portal -DesktopFolder '' -ProgramsFolder $programs).Count -eq 0) 'an account without a desktop folder gets no shortcut and no error'
 
