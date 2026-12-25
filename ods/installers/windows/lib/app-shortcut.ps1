@@ -90,6 +90,11 @@ function Publish-ODSPortalShortcut {
     if (-not $DesktopFolder) { return @() }
     $webLink = Join-Path $DesktopFolder 'ODS Portal.url'
     try {
+        # The name may already belong to the owner's own shortcut. Setup
+        # replaces only a web link to Portal, as an earlier install leaves.
+        if ((Test-Path -LiteralPath $webLink) -and (Get-ODSInternetShortcutUrl $webLink) -cnotmatch '^http://localhost:[0-9]{1,5}/pixel$') {
+            throw 'Another shortcut on the desktop already has that name, and setup left it unchanged.'
+        }
         Set-Content -LiteralPath $webLink -Value @('[InternetShortcut]', "URL=$PortalUrl") -Encoding ASCII -ErrorAction Stop
     } catch {
         Write-Warning ("The desktop shortcut 'ODS Portal' was not created: $($_.Exception.Message) ODS is installed; open it at " +
