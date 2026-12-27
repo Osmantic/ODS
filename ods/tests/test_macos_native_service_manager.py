@@ -441,3 +441,249 @@ def test_journal_from_other_runtime_is_not_adopted(svc):
     svc.executable = svc.root / "different-runtime"
     with pytest.raises(NativeServiceError, match="different deployment"):
         svc.read_journal()
+
+
+def _valid_plist_bytes(svc):
+    return plistlib.dumps({
+        "Label": svc.label,
+        "ProgramArguments": [str(svc.executable)],
+        "WorkingDirectory": str(svc.root),
+    })
+
+
+@pytest.mark.parametrize("kind", ["dangling", "live"])
+def test_prior_plist_rejects_symlinks(svc, tmp_path, kind):
+    svc.plist.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "target.plist"
+    if kind == "live":
+        target.write_bytes(_valid_plist_bytes(svc))
+        target.chmod(0o644)
+    svc.plist.symlink_to(target)
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.prior_plist()
+    assert svc.plist.is_symlink()
+
+
+@pytest.mark.parametrize("kind", ["dangling", "live"])
+def test_ensure_rejects_plist_symlinks_without_mutation(svc, tmp_path, monkeypatch, kind):
+    svc.plist.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "target.plist"
+    if kind == "live":
+        target.write_bytes(_valid_plist_bytes(svc))
+        target.chmod(0o644)
+    svc.plist.symlink_to(target)
+    monkeypatch.setattr(svc, "job", lambda d: None)
+    monkeypatch.setattr(svc, "processes", lambda: [])
+    monkeypatch.setattr(svc, "run", lambda *a: pytest.fail("must not call launchctl"))
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.ensure([])
+    assert svc.plist.is_symlink()
+    assert not svc.journal.exists() and not svc.journal.is_symlink()
+
+
+@pytest.mark.parametrize("kind", ["dangling", "live"])
+def test_ensure_rejects_journal_symlinks_without_mutation(svc, tmp_path, monkeypatch, kind):
+    target = tmp_path / "target.launch.json"
+    if kind == "live":
+        target.write_text(json.dumps({
+            "created": True, "token": "a" * 32, "domain": f"gui/{svc.uid}",
+            "install": str(svc.root), "executable": str(svc.executable),
+            "label": svc.label, "identity": None,
+            "plist_sha256": "0" * 64, "prior_plist": None,
+        }))
+        target.chmod(0o600)
+    svc.journal.symlink_to(target)
+    monkeypatch.setattr(svc, "job", lambda d: None)
+    monkeypatch.setattr(svc, "processes", lambda: [])
+    monkeypatch.setattr(svc, "run", lambda *a: pytest.fail("must not call launchctl"))
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.ensure([])
+    assert svc.journal.is_symlink()
+
+
+@pytest.mark.parametrize("kind", ["dangling", "live"])
+def test_ensure_rejects_pid_file_symlinks_without_mutation(svc, tmp_path, monkeypatch, kind):
+    target = tmp_path / "target.pid"
+    if kind == "live":
+        target.write_text("42")
+        target.chmod(0o644)
+    svc.pid_file.symlink_to(target)
+    monkeypatch.setattr(svc, "job", lambda d: None)
+    monkeypatch.setattr(svc, "processes", lambda: [])
+    monkeypatch.setattr(svc, "run", lambda *a: pytest.fail("must not call launchctl"))
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.ensure([])
+    assert svc.pid_file.is_symlink()
+    assert not svc.journal.exists() and not svc.journal.is_symlink()
+
+
+def test_init_does_not_follow_in_root_pid_symlink(svc, monkeypatch):
+    victim = svc.root / "victim.txt"
+    victim.write_text("42")
+    victim.chmod(0o644)
+    pid_link = svc.root / "inroot.pid"
+    pid_link.symlink_to(victim)
+    fresh = NativeService(svc.root, svc.executable, pid_link, home=svc.home)
+    monkeypatch.setattr(fresh, "domains", lambda: [f"gui/{fresh.uid}"])
+    monkeypatch.setattr(fresh, "job", lambda d: None)
+    monkeypatch.setattr(fresh, "processes", lambda: [])
+    monkeypatch.setattr(fresh, "run", lambda *a: pytest.fail("must not call launchctl"))
+    with pytest.raises(NativeServiceError, match="custody"):
+        fresh.ensure([])
+    assert pid_link.is_symlink()
+    assert victim.read_text() == "42"
+
+
+@pytest.mark.parametrize("kind", ["dangling", "live"])
+@pytest.mark.parametrize("has_prior", [False, True])
+def test_rollback_rejects_plist_symlinks(svc, tmp_path, monkeypatch, kind, has_prior):
+    raw = _valid_plist_bytes(svc)
+    prior_encoded = __import__("base64").b64encode(raw).decode() if has_prior else None
+    receipt = {
+        "created": True,
+        "token": "a" * 32,
+        "domain": f"gui/{svc.uid}",
+        "identity": ident(42, str(svc.executable)),
+        "plist_sha256": __import__("hashlib").sha256(raw).hexdigest(),
+        "prior_plist": prior_encoded,
+    }
+    svc.save(receipt)
+    svc.plist.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "target.plist"
+    if kind == "live":
+        target.write_bytes(raw)
+        target.chmod(0o644)
+    svc.plist.symlink_to(target)
+    monkeypatch.setattr(svc, "job", lambda d: None)
+    monkeypatch.setattr(svc, "live", lambda identity: False)
+    monkeypatch.setattr(svc, "run", lambda *a: pytest.fail("must not call launchctl"))
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.rollback(receipt)
+    assert svc.plist.is_symlink()
+    assert svc.journal.exists()
+    if kind == "live":
+        assert target.read_bytes() == raw
+
+
+@pytest.mark.parametrize("kind", ["dangling", "live"])
+def test_rollback_rejects_pid_file_symlinks(svc, tmp_path, monkeypatch, kind):
+    receipt = prepare_rollback(svc)
+    target = tmp_path / "target.pid"
+    if kind == "live":
+        target.write_text("42\n")
+        target.chmod(0o644)
+    svc.pid_file.symlink_to(target)
+    monkeypatch.setattr(svc, "job", lambda d: None)
+    monkeypatch.setattr(svc, "live", lambda identity: False)
+    monkeypatch.setattr(svc, "run", lambda *a: pytest.fail("must not call launchctl"))
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.rollback(receipt)
+    assert svc.pid_file.is_symlink()
+    assert svc.journal.exists()
+    if kind == "live":
+        assert target.read_text() == "42\n"
+
+
+@pytest.mark.parametrize("kind", ["dangling", "live"])
+def test_rollback_rejects_journal_symlinks(svc, tmp_path, monkeypatch, kind):
+    receipt = prepare_rollback(svc)
+    journal_bytes = svc.journal.read_bytes()
+    svc.journal.unlink()
+    target = tmp_path / "target.launch.json"
+    if kind == "live":
+        target.write_bytes(journal_bytes)
+        target.chmod(0o600)
+    svc.journal.symlink_to(target)
+    monkeypatch.setattr(svc, "run", lambda *a: pytest.fail("must not call launchctl"))
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.rollback(receipt)
+    assert svc.journal.is_symlink()
+
+
+@pytest.mark.parametrize("artifact", ["plist", "pid_file"])
+@pytest.mark.parametrize("kind", ["dir", "fifo"])
+def test_non_regular_files_rejected_without_hanging(svc, monkeypatch, artifact, kind):
+    receipt = prepare_rollback(svc)
+    path = getattr(svc, artifact)
+    if path.exists():
+        path.unlink()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "dir":
+        path.mkdir()
+    else:
+        os.mkfifo(path)
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.snapshot(path)
+    if artifact == "plist":
+        with pytest.raises(NativeServiceError, match="custody"):
+            svc.prior_plist()
+    monkeypatch.setattr(svc, "job", lambda d: None)
+    monkeypatch.setattr(svc, "live", lambda identity: False)
+    monkeypatch.setattr(svc, "run", lambda *a: pytest.fail("must not call launchctl"))
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.rollback(receipt)
+    assert svc.journal.exists()
+
+
+@pytest.mark.parametrize("kind", ["dangling", "live"])
+def test_locked_rejects_symlink_lock_file(svc, tmp_path, kind):
+    lock_path = svc.pid_file.with_suffix(".lock")
+    target = tmp_path / "target.lock"
+    if kind == "live":
+        target.write_bytes(b"")
+        target.chmod(0o600)
+    lock_path.symlink_to(target)
+    with pytest.raises(NativeServiceError, match="lock ownership"):
+        with svc.locked():
+            pytest.fail("must not acquire symlink lock")
+    assert lock_path.is_symlink()
+
+
+@pytest.mark.parametrize("kind", ["dangling", "live"])
+def test_atomic_rejects_symlink_target(svc, tmp_path, kind):
+    target = tmp_path / "victim.txt"
+    if kind == "live":
+        target.write_bytes(b"original")
+        target.chmod(0o644)
+    link = tmp_path / "link.txt"
+    link.symlink_to(target)
+    with pytest.raises(NativeServiceError, match="custody"):
+        NativeService.atomic(link, b"overwritten")
+    assert link.is_symlink()
+    if kind == "live":
+        assert target.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("artifact", ["plist", "pid_file", "journal"])
+@pytest.mark.parametrize("kind", ["dangling", "live"])
+def test_stop_rejects_symlinks(svc, tmp_path, monkeypatch, artifact, kind):
+    path = getattr(svc, artifact)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / f"target-{artifact}"
+    if kind == "live":
+        target.write_bytes(b"data")
+        target.chmod(0o600)
+    path.symlink_to(target)
+    monkeypatch.setattr(svc, "jobs", lambda: [])
+    monkeypatch.setattr(svc, "processes", lambda: [])
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.stop()
+    assert path.is_symlink()
+
+
+def test_rollback_unlinks_matching_regular_pid_and_preserves_other_pid(svc, monkeypatch):
+    receipt = prepare_rollback(svc)
+    svc.atomic(svc.pid_file, b"42\n")
+    monkeypatch.setattr(svc, "job", lambda d: None)
+    monkeypatch.setattr(svc, "live", lambda identity: False)
+    svc.rollback(receipt)
+    assert not svc.plist.exists() and not svc.plist.is_symlink()
+    assert not svc.pid_file.exists() and not svc.pid_file.is_symlink()
+    assert not svc.journal.exists() and not svc.journal.is_symlink()
+
+    receipt2 = prepare_rollback(svc)
+    svc.atomic(svc.pid_file, b"999\n")
+    svc.rollback(receipt2)
+    assert not svc.plist.exists()
+    assert svc.pid_file.read_text() == "999\n"
+    assert not svc.journal.exists()
