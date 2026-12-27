@@ -45,8 +45,8 @@ class NativeService:
         pid_raw = Path(pid_file)
         if pid_raw.name in ("", ".", ".."):
             raise NativeServiceError("Native PID file must belong to the installation")
-        self.pid_file = pid_raw.parent.resolve() / pid_raw.name
         try:
+            self.pid_file = pid_raw.parent.resolve() / pid_raw.name
             pid_resolved = pid_raw.resolve()
         except (OSError, RuntimeError) as exc:
             raise NativeServiceError("Native PID file must belong to the installation") from exc

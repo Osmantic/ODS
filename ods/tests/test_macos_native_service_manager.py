@@ -687,3 +687,34 @@ def test_rollback_unlinks_matching_regular_pid_and_preserves_other_pid(svc, monk
     assert not svc.plist.exists()
     assert svc.pid_file.read_text() == "999\n"
     assert not svc.journal.exists()
+
+
+def test_init_rejects_pid_parent_symlink_loop(svc):
+    loop_a = svc.root / "loop_a"
+    loop_b = svc.root / "loop_b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    with pytest.raises(NativeServiceError, match="PID file"):
+        NativeService(svc.root, svc.executable, loop_a / "run.pid", home=svc.home)
+
+
+def test_snapshot_distinguishes_unreadable_file_from_unreadable_parent_dir(svc, tmp_path):
+    unreadable_file = tmp_path / "unreadable.dat"
+    unreadable_file.write_bytes(b"secret")
+    unreadable_file.chmod(0o000)
+    try:
+        with pytest.raises(NativeServiceError, match="custody"):
+            svc.snapshot(unreadable_file)
+    finally:
+        unreadable_file.chmod(0o600)
+
+    locked_dir = tmp_path / "locked_dir"
+    locked_dir.mkdir()
+    child = locked_dir / "artifact.dat"
+    child.write_bytes(b"secret")
+    locked_dir.chmod(0o000)
+    try:
+        with pytest.raises(PermissionError):
+            svc.snapshot(child)
+    finally:
+        locked_dir.chmod(0o700)

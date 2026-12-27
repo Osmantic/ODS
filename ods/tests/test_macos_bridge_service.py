@@ -410,3 +410,19 @@ def test_bridge_configure_rejects_in_root_script_symlink(tmp_path, monkeypatch):
         svc.configure([str(script), "--listen-host", "127.0.0.1",
                        "--listen-port", "8080", "--target-port", "9090",
                        "--allow-peer", "127.0.0.1"])
+
+
+@pytest.mark.parametrize("kind", ["group_writable", "dir", "fifo"])
+def test_bridge_configure_rejects_bad_script_custody_via_snapshot(svc, monkeypatch, kind):
+    if kind == "group_writable":
+        svc.script.chmod(0o664)
+    elif kind == "dir":
+        svc.script.unlink()
+        svc.script.mkdir()
+    else:
+        svc.script.unlink()
+        os.mkfifo(svc.script)
+    monkeypatch.setattr(svc, "_stop", lambda: pytest.fail("must not stop"))
+    monkeypatch.setattr(svc, "_ensure", lambda a: pytest.fail("must not launch"))
+    with pytest.raises(NativeServiceError, match="Bridge script custody is invalid"):
+        svc.configure(make_args(svc)[1:])
