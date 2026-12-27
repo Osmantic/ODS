@@ -328,3 +328,101 @@ def test_probe_uses_own_child_pid_not_target_pid(monkeypatch, own_pid):
             imports.setitem(sys.modules, name, module)
         exec(compile(_PROBE_CODE, "<probe>", "exec"), {})
     assert seen == {"pid": own_pid, "output": "/trusted/framework/Python"}
+
+
+def _valid_bridge_plist_bytes(svc):
+    return plistlib.dumps({
+        "Label": svc.label,
+        "ProgramArguments": make_args(svc),
+        "WorkingDirectory": str(svc.root),
+    })
+
+
+@pytest.mark.parametrize("kind", ["dangling", "live"])
+def test_bridge_prior_plist_and_ensure_reject_plist_symlinks(svc, tmp_path, monkeypatch, kind):
+    svc.plist.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "bridge-target.plist"
+    if kind == "live":
+        target.write_bytes(_valid_bridge_plist_bytes(svc))
+        target.chmod(0o644)
+    svc.plist.symlink_to(target)
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.prior_plist()
+    monkeypatch.setattr(svc, "job", lambda d: None)
+    monkeypatch.setattr(svc, "processes", lambda: [])
+    monkeypatch.setattr(svc, "run", lambda *a: pytest.fail("must not call launchctl"))
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.ensure(make_args(svc)[1:])
+    assert svc.plist.is_symlink()
+
+
+@pytest.mark.parametrize("artifact", ["plist", "pid_file", "journal"])
+@pytest.mark.parametrize("kind", ["dangling", "live"])
+def test_bridge_rollback_rejects_symlinks(svc, tmp_path, monkeypatch, artifact, kind):
+    args = make_args(svc)
+    raw = _valid_bridge_plist_bytes(svc)
+    svc.atomic(svc.plist, raw)
+    receipt = {
+        "created": True,
+        "token": "a" * 32,
+        "domain": f"gui/{svc.uid}",
+        "identity": ident(42, str(svc.executable)),
+        "arguments": args,
+        "plist_sha256": __import__("hashlib").sha256(raw).hexdigest(),
+        "prior_plist": None,
+    }
+    svc.save(receipt)
+    path = getattr(svc, artifact)
+    existing = path.read_bytes() if path.exists() else b"42\n"
+    if path.exists():
+        path.unlink()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / f"bridge-target-{artifact}"
+    if kind == "live":
+        target.write_bytes(existing)
+        target.chmod(0o600 if artifact == "journal" else 0o644)
+    path.symlink_to(target)
+    monkeypatch.setattr(svc, "job", lambda d: None)
+    monkeypatch.setattr(svc, "live", lambda identity: False)
+    monkeypatch.setattr(svc, "run", lambda *a: pytest.fail("must not call launchctl"))
+    with pytest.raises(NativeServiceError, match="custody"):
+        svc.rollback(receipt)
+    assert path.is_symlink()
+
+
+def test_bridge_configure_rejects_in_root_script_symlink(tmp_path, monkeypatch):
+    root = tmp_path / "install"
+    (root / "bin").mkdir(parents=True)
+    alt = root / "bin" / "other-bridge.py"
+    alt.write_text("# alt\n")
+    alt.chmod(0o755)
+    script = root / "bin" / "ods-macos-llm-bridge.py"
+    script.symlink_to(alt)
+    exe = Path(sys.executable).resolve()
+    home = tmp_path / "home"
+    home.mkdir()
+    svc = BridgeService(root, exe, home=home)
+    monkeypatch.setattr(svc, "domains", lambda: [f"gui/{svc.uid}"])
+    monkeypatch.setattr(svc, "_probe_kernel_exe", lambda interpreter: str(Path(interpreter).resolve()))
+    monkeypatch.setattr(svc, "_stop", lambda: pytest.fail("must not stop"))
+    monkeypatch.setattr(svc, "_ensure", lambda a: pytest.fail("must not launch"))
+    with pytest.raises(NativeServiceError, match="custody|script"):
+        svc.configure([str(script), "--listen-host", "127.0.0.1",
+                       "--listen-port", "8080", "--target-port", "9090",
+                       "--allow-peer", "127.0.0.1"])
+
+
+@pytest.mark.parametrize("kind", ["group_writable", "dir", "fifo"])
+def test_bridge_configure_rejects_bad_script_custody_via_snapshot(svc, monkeypatch, kind):
+    if kind == "group_writable":
+        svc.script.chmod(0o664)
+    elif kind == "dir":
+        svc.script.unlink()
+        svc.script.mkdir()
+    else:
+        svc.script.unlink()
+        os.mkfifo(svc.script)
+    monkeypatch.setattr(svc, "_stop", lambda: pytest.fail("must not stop"))
+    monkeypatch.setattr(svc, "_ensure", lambda a: pytest.fail("must not launch"))
+    with pytest.raises(NativeServiceError, match="Bridge script custody is invalid"):
+        svc.configure(make_args(svc)[1:])

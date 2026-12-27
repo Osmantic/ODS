@@ -60,8 +60,12 @@ class BridgeService(NativeService):
     def __init__(self, install, interpreter, *, home=None,
                  label=_DEFAULT_LABEL, log_path=None):
         root = Path(install).resolve()
-        script = (root / _SCRIPT_REL).resolve()
-        if not script.is_relative_to(root):
+        script = root / _SCRIPT_REL
+        try:
+            script_resolved = script.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise NativeServiceError("Bridge script must belong to the installation") from exc
+        if not script_resolved.is_relative_to(root):
             raise NativeServiceError("Bridge script must belong to the installation")
         if not _safe_path(str(interpreter)):
             raise NativeServiceError("Bridge interpreter path is invalid")
@@ -91,7 +95,7 @@ class BridgeService(NativeService):
         return resolved
 
     def _journal_interpreter(self):
-        if not (self.journal.exists() or self.journal.is_symlink()):
+        if self.snapshot(self.journal, private=True) is None:
             return None
         saved = self.journal_document()
         exe = saved.get("executable")
@@ -271,7 +275,7 @@ class BridgeService(NativeService):
             identity = owner.capture(job["domain"], token=job.get("token"))
             if identity is not None:
                 found.append(identity)
-        if self.journal.exists() or self.journal.is_symlink():
+        if self.snapshot(self.journal, private=True) is not None:
             saved = self.journal_document()
             identity = saved.get("identity")
             if identity is not None:
@@ -282,7 +286,7 @@ class BridgeService(NativeService):
         return found
 
     def _refresh_owned_birth(self):
-        if not (self.journal.exists() or self.journal.is_symlink()):
+        if self.snapshot(self.journal, private=True) is None:
             return
         saved = self.journal_document()
         jobs = self.jobs()
@@ -358,10 +362,11 @@ class BridgeService(NativeService):
 
     def configure(self, arguments, *, timeout=15.0):
         full = self.validate_arguments([str(self.executable), *arguments])
-        info = self.script.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid
-                or info.st_mode & 0o022):
-            raise NativeServiceError("Bridge script custody is invalid")
+        try:
+            if self.snapshot(self.script) is None:
+                raise NativeServiceError("Bridge script custody is invalid")
+        except NativeServiceError as exc:
+            raise NativeServiceError("Bridge script custody is invalid") from exc
         self._probe_kernel_exe(self.executable)  # Validate before stopping a working bridge.
         with self.locked():
             self._stop()

@@ -42,13 +42,22 @@ class NativeService:
                  label="com.ods.llama-server"):
         self.root = Path(install).resolve()
         self.executable = Path(executable).resolve()
-        self.pid_file = Path(pid_file).resolve()
+        pid_raw = Path(pid_file)
+        if pid_raw.name in ("", ".", ".."):
+            raise NativeServiceError("Native PID file must belong to the installation")
+        try:
+            self.pid_file = pid_raw.parent.resolve() / pid_raw.name
+            pid_resolved = pid_raw.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise NativeServiceError("Native PID file must belong to the installation") from exc
         self.home = Path(home).resolve() if home is not None else Path.home().resolve()
         self.label = label
         self.uid, self.gid = os.getuid(), os.getgid()
         if self.uid == 0 or not re.fullmatch(r"[A-Za-z0-9.-]+", label):
             raise NativeServiceError("Native service requires an owner and a valid label")
-        if not self.pid_file.is_relative_to(self.root):
+        if (not self.pid_file.is_relative_to(self.root)
+                or self.pid_file == self.root
+                or not pid_resolved.is_relative_to(self.root)):
             raise NativeServiceError("Native PID file must belong to the installation")
         if any(c in str(path) for path in (self.root, self.executable, self.pid_file, self.home)
                for c in "\0\n\r"):
@@ -60,7 +69,13 @@ class NativeService:
     def locked(self):
         self.pid_file.parent.mkdir(parents=True, exist_ok=True)
         path = self.pid_file.with_suffix(".lock")
-        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(path, flags, 0o600)
+        except OSError as exc:
+            if exc.errno in {errno.ELOOP, errno.EISDIR, errno.ENXIO, errno.EOPNOTSUPP}:
+                raise NativeServiceError("Native service lock ownership is invalid") from exc
+            raise
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid:
@@ -195,8 +210,8 @@ class NativeService:
     def trusted_binaries(self):
         binaries = [self.executable, (self.root / "bin/llama-server").resolve()]
         registry = self.root / "data/model-stores.json"
-        if registry.exists() or registry.is_symlink():
-            raw = self.snapshot(registry)
+        raw = self.snapshot(registry)
+        if raw is not None:
             document = json.loads(raw)
             if (not isinstance(document, dict) or document.get("schemaVersion") != 1
                     or not isinstance(document.get("stores"), list)
@@ -219,7 +234,7 @@ class NativeService:
                 for filename in profiles:
                     profile = module.native_profile(store, filename, require_executable=False)
                     binaries.append(Path(profile["executable"]).resolve())
-        if self.journal.exists() or self.journal.is_symlink():
+        if self.snapshot(self.journal, private=True) is not None:
             binaries.append(Path(self.journal_document()["executable"]).resolve())
         return list(dict.fromkeys(binaries))
 
@@ -249,14 +264,36 @@ class NativeService:
         return jobs
 
     def snapshot(self, path, *, private=False):
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
         try:
-            info = path.lstat()
+            fd = os.open(path, flags)
         except FileNotFoundError:
             return None
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid
-                or info.st_mode & (0o077 if private else 0o022) or info.st_size > 1048576):
-            raise NativeServiceError("Native service artifact custody is invalid")
-        return path.read_bytes()
+        except PermissionError as exc:
+            try:
+                os.lstat(path)
+            except OSError:
+                raise exc
+            raise NativeServiceError("Native service artifact custody is invalid") from exc
+        except OSError as exc:
+            if exc.errno in {errno.ELOOP, errno.EISDIR, errno.ENOTDIR, errno.ENXIO, errno.EOPNOTSUPP}:
+                raise NativeServiceError("Native service artifact custody is invalid") from exc
+            raise
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid
+                    or info.st_mode & (0o077 if private else 0o022)
+                    or info.st_size > 1048576):
+                raise NativeServiceError("Native service artifact custody is invalid")
+            with os.fdopen(fd, "rb") as stream:
+                fd = -1
+                data = stream.read(1048577)
+            if len(data) > 1048576:
+                raise NativeServiceError("Native service artifact custody is invalid")
+            return data
+        finally:
+            if fd >= 0:
+                os.close(fd)
 
     def journal_document(self):
         raw = self.snapshot(self.journal, private=True)
@@ -272,6 +309,15 @@ class NativeService:
 
     @staticmethod
     def atomic(path, data):
+        path = Path(path)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            info = None
+        if info is not None and (not stat.S_ISREG(info.st_mode)
+                                 or info.st_uid != os.getuid()
+                                 or info.st_mode & 0o022):
+            raise NativeServiceError("Native service artifact custody is invalid")
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".native-stage-")
         try:
@@ -295,12 +341,9 @@ class NativeService:
         return saved
 
     def prior_plist(self):
-        if not self.plist.exists():
+        raw = self.snapshot(self.plist)
+        if raw is None:
             return None
-        info = self.plist.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid or info.st_mode & 0o022:
-            raise NativeServiceError("Native service plist custody is invalid")
-        raw = self.plist.read_bytes()
         payload = plistlib.loads(raw)
         args = payload.get("ProgramArguments", [])
         if (payload.get("Label") != self.label or not args
@@ -503,8 +546,9 @@ class NativeService:
                 return {"created": False, "identity": identity}
             if self.processes():
                 raise NativeServiceError("Native job exited but an owned producer remains")
-            if self.journal.exists():
-                self.bound(self.journal_document()["executable"])._rollback(self.journal_document())
+            if self.snapshot(self.journal, private=True) is not None:
+                saved = self.journal_document()
+                self.bound(saved["executable"])._rollback(saved)
             else:
                 self.prior_plist()  # Dead legacy jobs still require deployment custody.
                 owner.remove_job(job["domain"], None, token=job.get("token"))
@@ -513,9 +557,12 @@ class NativeService:
             if len(processes) != 1:
                 raise NativeServiceError("Multiple native producers require recovery")
             return {"created": False, "identity": processes[0]}
-        if self.journal.exists():
+        if self.snapshot(self.journal, private=True) is not None:
             # Never discard recovery provenance from an interrupted launch.
-            self.bound(self.journal_document()["executable"])._rollback(self.journal_document())
+            saved = self.journal_document()
+            self.bound(saved["executable"])._rollback(saved)
+        prior = self.prior_plist()
+        self.snapshot(self.pid_file)
         domain = domains[0]
         token = uuid.uuid4().hex
         payload = self.launch_plist(arguments, domain, token)
@@ -523,7 +570,7 @@ class NativeService:
         receipt = {"created": True, "token": token, "domain": domain, "identity": None,
                    "arguments": payload["ProgramArguments"],
                    "plist_sha256": hashlib.sha256(raw).hexdigest(),
-                   "prior_plist": self.prior_plist()}
+                   "prior_plist": prior}
         self.save(receipt)  # Recovery provenance precedes the first launchd mutation.
         try:
             self.atomic(self.plist, raw)
@@ -557,12 +604,16 @@ class NativeService:
             raise NativeServiceError("Invalid native rollback witness")
         if expected.get("domain") not in {f"gui/{self.uid}", f"user/{self.uid}"}:
             raise NativeServiceError("Invalid native rollback domain")
+        journal_raw = self.snapshot(self.journal, private=True)
         saved = self.read_journal()
         if saved.get("token") != expected["token"] or saved.get("domain") != expected["domain"]:
             raise NativeServiceError("Native launch journal belongs to another operation")
         if (saved.get("identity") and expected.get("identity")
                 and tuple(saved["identity"]) != tuple(expected["identity"])):
             raise NativeServiceError("Native rollback process witness changed")
+        # Validate on-disk artifact custody before any launchd or filesystem mutation.
+        self.snapshot(self.plist)
+        self.snapshot(self.pid_file)
         identity = saved.get("identity") or expected.get("identity")
         # A launch can fail after bootstrap but before the first identity capture.
         if identity is None:
@@ -571,8 +622,9 @@ class NativeService:
                 self.check_job(job, token=saved["token"])
                 identity = self.capture(saved["domain"], token=saved["token"])
         self.remove_job(saved["domain"], identity, token=saved["token"])
-        if self.plist.exists():
-            if hashlib.sha256(self.plist.read_bytes()).hexdigest() != saved["plist_sha256"]:
+        plist_raw = self.snapshot(self.plist)
+        if plist_raw is not None:
+            if hashlib.sha256(plist_raw).hexdigest() != saved["plist_sha256"]:
                 raise NativeServiceError("Native plist changed before rollback")
             if saved["prior_plist"] is None:
                 self.plist.unlink()
@@ -580,9 +632,12 @@ class NativeService:
                 self.atomic(self.plist, base64.b64decode(saved["prior_plist"], validate=True))
         elif saved["prior_plist"] is not None:
             raise NativeServiceError("Native plist was removed before rollback")
-        if self.pid_file.exists():
-            if identity is not None and self.pid_file.read_text().strip() == str(identity[0]):
+        pid_raw = self.snapshot(self.pid_file)
+        if pid_raw is not None:
+            if identity is not None and pid_raw.strip() == str(identity[0]).encode("ascii"):
                 self.pid_file.unlink()
+        if self.snapshot(self.journal, private=True) != journal_raw:
+            raise NativeServiceError("Native launch journal changed during rollback")
         self.journal.unlink()
 
 
