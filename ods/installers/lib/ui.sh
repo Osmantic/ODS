@@ -779,13 +779,41 @@ show_install_menu() {
         echo "      Preserve optional services already installed"
         echo ""
     fi
-    read -p "  Select an option [$default_choice]: " -r INSTALL_CHOICE < /dev/tty
-    INSTALL_CHOICE="${INSTALL_CHOICE:-$default_choice}"
-    case "$INSTALL_CHOICE" in
-        1|2|3) ;;
-        4) [[ "${ODS_EXISTING_INSTALL:-false}" == true ]] || INSTALL_CHOICE="$default_choice" ;;
-        *) warn "Invalid choice '$INSTALL_CHOICE', using option $default_choice"; INSTALL_CHOICE="$default_choice" ;;
-    esac
+    local max_attempts=3
+    local attempt=0
+    local raw_choice=""
+    local ansi_re=$'\e''(\[[0-9;?]*[ -/]*[@-~]|O[@-~])'
+    while (( attempt < max_attempts )); do
+        attempt=$((attempt + 1))
+        raw_choice=""
+        if ! read -p "  Select an option [$default_choice]: " -r raw_choice < /dev/tty && [[ -z "$raw_choice" ]]; then
+            INSTALL_CHOICE="$default_choice"
+            break
+        fi
+        INSTALL_CHOICE="$raw_choice"
+        while [[ "$INSTALL_CHOICE" =~ $ansi_re ]]; do
+            INSTALL_CHOICE="${INSTALL_CHOICE/"${BASH_REMATCH[0]}"/}"
+        done
+        INSTALL_CHOICE="${INSTALL_CHOICE//[[:cntrl:]]/}"
+        if [[ -z "$INSTALL_CHOICE" && -z "${raw_choice//[[:cntrl:]]/}" ]]; then
+            INSTALL_CHOICE="$default_choice"
+            break
+        fi
+        case "$INSTALL_CHOICE" in
+            1|2|3) break ;;
+            4)
+                if [[ "${ODS_EXISTING_INSTALL:-false}" == true ]]; then
+                    break
+                fi
+                ;;
+        esac
+        if (( attempt < max_attempts )); then
+            warn "Invalid choice '$INSTALL_CHOICE'. Please enter a valid option."
+        else
+            warn "Invalid choice '$INSTALL_CHOICE', using option $default_choice"
+            INSTALL_CHOICE="$default_choice"
+        fi
+    done
     echo ""
     case "$INSTALL_CHOICE" in
         1)

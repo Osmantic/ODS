@@ -50,6 +50,44 @@ expect 'Existing invalid choice keeps disabled Hermes' x false false false HERME
 expect 'Existing Enter keeps enabled Hermes' '' false true true HERMES true
 expect 'Existing Keep current keeps disabled Hermes' 4 false false false HERMES true
 expect 'Fresh Keep current resolves to Core Only' 4 false true false HERMES false
+expect 'CSI Up-arrow prefixed Full Stack' $'\e[A1' false false true
+expect 'SS3 arrow prefixed Full Stack' $'\eOA1' false false true
+expect 'Multiple CSI sequences prefixed Full Stack' $'\e[A\e[B1' false false true
+expect 'Trailing CSI sequence on Full Stack' $'1\e[D' false false true
+expect 'Bracketed paste and SGR around Full Stack' $'\e[?2004h\e[1;31m1\e[?2004l' false false true
+expect 'Invalid choice re-prompts and accepts retry' $'x\n1' false false true
+expect 'Escape-only input re-prompts instead of defaulting' $'\e[A\n1' false false true
+expect 'Fresh option 4 re-prompts and accepts retry' $'4\n1' false false true
+expect 'CRLF Enter selects default Core Only' $'\r' false true false
+expect 'Three invalid choices fall back to default' $'x\ny\nz' false true false
+
+# Verify warning counts, sanitized warnings, and no-newline EOF handling.
+expect_menu_trace() {
+    local label="$1" input="$2" want_choice="$3" want_warns="$4" got
+    got="$(
+        ai() { :; }; ai_warn() { :; }; log() { :; }; signal() { :; }
+        warn() { printf 'WARN:%s\n' "$1" >&2; }
+        BGRN='' AMB='' NC=''
+        eval "$menu_source"
+        HERMES_EXPLICIT=false ENABLE_HERMES=false ODS_EXISTING_INSTALL=false TIER=3
+        show_install_menu 2>&1 >/dev/null < <(printf '%s' "$input")
+        printf 'CHOICE:%s' "$INSTALL_CHOICE"
+    )"
+    if [[ "$got" == "${want_warns}CHOICE:${want_choice}" ]]; then
+        echo "PASS: $label"
+        pass=$((pass + 1))
+    else
+        echo "FAIL: $label (got=[$got], expected=[${want_warns}CHOICE:${want_choice}])"
+        fail=$((fail + 1))
+    fi
+}
+
+expect_menu_trace 'No-newline CSI-prefixed choice selects 1 with no warnings' $'\e[A1' 1 ''
+expect_menu_trace 'Escape-only warns sanitized empty then accepts 1' $'\e[A\n1\n' 1 $'WARN:Invalid choice \'\'. Please enter a valid option.\n'
+expect_menu_trace 'CRLF Enter accepts default 2 with no warnings' $'\r\n' 2 ''
+expect_menu_trace 'Three invalid attempts warn twice then fall back' $'x\ny\nz\n' 2 $'WARN:Invalid choice \'x\'. Please enter a valid option.\nWARN:Invalid choice \'y\'. Please enter a valid option.\nWARN:Invalid choice \'z\', using option 2\n'
+expect_menu_trace 'Empty EOF selects default 2 with no warnings' '' 2 ''
+expect_menu_trace 'Single invalid before EOF falls back to default 2' $'x' 2 $'WARN:Invalid choice \'x\'. Please enter a valid option.\n'
 
 # The legacy OpenClaw extension was removed; no preset may select it.
 if grep -q 'OPENCLAW' <<<"$menu_source"; then
